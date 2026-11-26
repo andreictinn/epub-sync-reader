@@ -17,6 +17,7 @@ out/
 
 # Local environment & signing secrets
 local.properties
+local.sync.json
 *.jks
 *.keystore
 *.p12
