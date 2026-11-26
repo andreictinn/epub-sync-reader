@@ -3,6 +3,7 @@ package com.andrei.epubsync.ui.reader
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.doOnAttach
 import androidx.fragment.app.FragmentContainerView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -245,7 +247,9 @@ fun ReaderScreen(
             else -> {
                 val activePub = publication!!
                 AndroidView(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .systemBarsPadding(),
                     factory = { ctx ->
                         FragmentContainerView(ctx).apply {
                             id = containerId
@@ -254,48 +258,57 @@ fun ReaderScreen(
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
 
-                            val fm = activity.supportFragmentManager
-                            val navFactory = EpubNavigatorFactory(activePub)
-                            fm.fragmentFactory = navFactory.createFragmentFactory(
-                                initialLocator = initialLocator,
-                                initialPreferences = buildEpubPreferences(prefsState)
-                            )
+                            doOnAttach {
+                                val fm = activity.supportFragmentManager
+                                if (fm.isDestroyed || fm.isStateSaved) return@doOnAttach
 
-                            val fragment = fm.fragmentFactory.instantiate(
-                                activity.classLoader,
-                                EpubNavigatorFragment::class.java.name
-                            ) as EpubNavigatorFragment
-
-                            navigatorRef = fragment
-                            fm.beginTransaction()
-                                .replace(containerId, fragment, fragmentTag)
-                                .commitNowAllowingStateLoss()
-
-                            // 1. Edge taps & arrow/volume keys turn pages
-                            fragment.addInputListener(
-                                DirectionalNavigationAdapter(navigator = fragment)
-                            )
-                            // 2. Center tap toggles top/bottom reader controls
-                            fragment.addInputListener(object : InputListener {
-                                override fun onTap(event: TapEvent): Boolean {
-                                    showChrome = !showChrome
-                                    return true
-                                }
-                            })
-
-                            lifecycleOwner.lifecycleScope.launch {
-                                fragment.currentLocator.collect { loc ->
-                                    currentLocator = loc
-                                    val updated = loc.locations.totalProgression
-                                        ?: loc.locations.progression
-                                        ?: progression
-                                    progression = updated
-                                    paceTracker.onUserInteraction(newProgression = updated)
-                                    positionRepo.savePosition(
-                                        bookHash = book.bookHash,
-                                        locator = loc,
-                                        markDirtyForSync = true
+                                val existing = fm.findFragmentByTag(fragmentTag) as? EpubNavigatorFragment
+                                val fragment = if (existing != null) {
+                                    existing
+                                } else {
+                                    val navFactory = EpubNavigatorFactory(activePub)
+                                    fm.fragmentFactory = navFactory.createFragmentFactory(
+                                        initialLocator = initialLocator,
+                                        initialPreferences = buildEpubPreferences(prefsState)
                                     )
+                                    (fm.fragmentFactory.instantiate(
+                                        activity.classLoader,
+                                        EpubNavigatorFragment::class.java.name
+                                    ) as EpubNavigatorFragment).also { created ->
+                                        fm.beginTransaction()
+                                            .replace(containerId, created, fragmentTag)
+                                            .commitNowAllowingStateLoss()
+                                    }
+                                }
+
+                                navigatorRef = fragment
+
+                                // 1. Edge taps & arrow/volume keys turn pages
+                                fragment.addInputListener(
+                                    DirectionalNavigationAdapter(navigator = fragment)
+                                )
+                                // 2. Center tap toggles top/bottom reader controls
+                                fragment.addInputListener(object : InputListener {
+                                    override fun onTap(event: TapEvent): Boolean {
+                                        showChrome = !showChrome
+                                        return true
+                                    }
+                                })
+
+                                lifecycleOwner.lifecycleScope.launch {
+                                    fragment.currentLocator.collect { loc ->
+                                        currentLocator = loc
+                                        val updated = loc.locations.totalProgression
+                                            ?: loc.locations.progression
+                                            ?: progression
+                                        progression = updated
+                                        paceTracker.onUserInteraction(newProgression = updated)
+                                        positionRepo.savePosition(
+                                            bookHash = book.bookHash,
+                                            locator = loc,
+                                            markDirtyForSync = true
+                                        )
+                                    }
                                 }
                             }
                         }

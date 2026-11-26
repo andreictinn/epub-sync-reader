@@ -24,6 +24,12 @@
    - Translating terms like *"Native Android + Gist HTTPS + APK"* into everyday analogies (home-screen app icon vs. silent background bookmark locker vs. `.exe`-style installer) immediately cleared up ambiguity ("Am I reading in a Chrome tab?") before writing any code.
 5. **Fast Compiler Feedback + Bytecode Inspection Over Guessing:**
    - When the first compile flagged a single package mismatch (`DirectionalNavigationAdapter`), inspecting the actual downloaded `.aar` in the local Gradle cache (`javap`) resolved the exact package and constructor in seconds—leading straight to a clean `testDebugUnitTest assembleDebug` pass on the second run.
+6. **First-Time Android USB Deployment Mechanics:**
+   - Searching *"Developer"* in Android Settings before tapping *Build number* 7 times surfaces *TalkBack Accessibility Developer Settings* instead of System Developer Options—always navigate manually via `Settings -> About phone -> Build number`.
+   - Android only triggers the *"Allow USB debugging?"* RSA prompt on the first `adb` command, and Windows defaults to `Restricted` PowerShell `.ps1` execution policy—invoking `adb.exe` directly avoids script-policy friction.
+7. **Why Vertical-Slice Device Testing Beats Big-Batch Coding (`No view found for id` Catch):**
+   - Testing Slice 1 immediately on the Pixel 11 Pro with 17 real EPUBs proved folder scanning worked on the first try, and immediately caught a Compose <-> Android Fragment timing bug inherited from the handover (`commitNowAllowingStateLoss()` running inside `AndroidView.factory` before `FragmentContainerView` was attached to the window).
+   - Pulling `adb logcat -b crash` pinpointed the exact line in 2 seconds (`doOnAttach` fixes it deterministically) instead of debugging 5 milestones of entangled code later.
 
 ---
 
