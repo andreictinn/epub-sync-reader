@@ -1,6 +1,8 @@
 package com.andrei.epubsync
 
 import android.app.Application
+import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -9,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -16,9 +19,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.andrei.epubsync.data.db.BookEntity
+import com.andrei.epubsync.diagnostics.DiagnosticsLogger
 import com.andrei.epubsync.ui.diagnostics.DiagnosticsScreen
 import com.andrei.epubsync.ui.library.LibraryScreen
 import com.andrei.epubsync.ui.library.LibraryViewModel
@@ -37,6 +44,7 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
 
         val container = (application as EpubSyncApplication).container
+        maybeApplyDebugProvisioningIntent(intent, container)
 
         setContent {
             MaterialTheme {
@@ -46,14 +54,48 @@ class MainActivity : FragmentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val container = (application as EpubSyncApplication).container
+        maybeApplyDebugProvisioningIntent(intent, container)
+    }
+
+    private fun maybeApplyDebugProvisioningIntent(intent: Intent?, container: AppContainer) {
+        if (intent == null) return
+        val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (!isDebuggable) return
+
+        val gistId = intent.getStringExtra("gist_id")?.trim()
+        val token = intent.getStringExtra("github_token")?.trim()
+        if (!gistId.isNullOrBlank() && !token.isNullOrBlank()) {
+            container.syncPrefsStore.updateCredentials(gistId, token)
+            DiagnosticsLogger.log("INFO", "MainActivity", "Provisioned Gist sync credentials via USB debug intent")
+            container.triggerBackgroundSync(forcePush = true)
+            intent.removeExtra("gist_id")
+            intent.removeExtra("github_token")
+        }
+    }
 }
 
 @Composable
 private fun EpubSyncApp(container: AppContainer) {
     val context = LocalContext.current
     val application = context.applicationContext as Application
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var currentRoute by remember { mutableStateOf<AppRoute>(AppRoute.Library) }
+
+    // Auto-pull latest cross-device bookmarks whenever returning to the app
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                container.triggerBackgroundSync(minIntervalMs = 15_000L)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val allBooks by container.database.libraryDao()
         .observeAllBooks()
@@ -63,11 +105,15 @@ private fun EpubSyncApp(container: AppContainer) {
         .observeAllSessions()
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
+    val syncConfig by container.syncPrefsStore.state.collectAsStateWithLifecycle()
+    val isSyncing by container.syncEngine.isSyncing.collectAsStateWithLifecycle()
+
     val libraryFactory = remember(application, container) {
         LibraryViewModel.Factory(
             application = application,
             libraryDao = container.database.libraryDao(),
-            scanner = container.libraryScanner
+            scanner = container.libraryScanner,
+            onRequestBackgroundSync = { container.triggerBackgroundSync() }
         )
     }
 
@@ -77,6 +123,16 @@ private fun EpubSyncApp(container: AppContainer) {
             LibraryScreen(
                 onOpenBook = { book -> currentRoute = AppRoute.Reader(book) },
                 onOpenDiagnostics = { currentRoute = AppRoute.Diagnostics },
+                isSyncConfigured = syncConfig.isConfigured,
+                isSyncing = isSyncing,
+                syncSummary = syncConfig.lastSyncSummary,
+                onSyncClick = {
+                    if (syncConfig.isConfigured) {
+                        container.triggerBackgroundSync(forcePush = false)
+                    } else {
+                        currentRoute = AppRoute.Diagnostics
+                    }
+                },
                 viewModel = libraryVm
             )
         }
@@ -89,6 +145,7 @@ private fun EpubSyncApp(container: AppContainer) {
                 libraryDao = container.database.libraryDao(),
                 positionRepo = container.positionRepository,
                 paceTracker = container.paceTracker,
+                onRequestBackgroundSync = { container.triggerBackgroundSync() },
                 onBack = { currentRoute = AppRoute.Library }
             )
         }
@@ -100,6 +157,8 @@ private fun EpubSyncApp(container: AppContainer) {
                 deviceId = container.deviceId,
                 bookCount = allBooks.size,
                 sessionCount = allSessions.size,
+                syncPrefsStore = container.syncPrefsStore,
+                syncEngine = container.syncEngine,
                 onBack = { currentRoute = AppRoute.Library }
             )
         }

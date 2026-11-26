@@ -23,6 +23,9 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -65,6 +68,10 @@ import java.io.File
 fun LibraryScreen(
     onOpenBook: (BookEntity) -> Unit,
     onOpenDiagnostics: () -> Unit,
+    isSyncConfigured: Boolean,
+    isSyncing: Boolean,
+    syncSummary: String,
+    onSyncClick: () -> Unit,
     viewModel: LibraryViewModel
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -80,8 +87,39 @@ fun LibraryScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Library (${state.items.size})") },
+                title = {
+                    Column {
+                        Text("Library (${state.items.size})")
+                        if (isSyncConfigured) {
+                            Text(
+                                text = if (isSyncing) "Syncing with GitHub Gist..." else syncSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                },
                 actions = {
+                    IconButton(
+                        onClick = onSyncClick,
+                        enabled = !isSyncing
+                    ) {
+                        Icon(
+                            imageVector = when {
+                                !isSyncConfigured -> Icons.Default.CloudOff
+                                isSyncing -> Icons.Default.CloudSync
+                                else -> Icons.Default.CloudDone
+                            },
+                            contentDescription = "Cloud Sync",
+                            tint = if (isSyncConfigured) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outline
+                            }
+                        )
+                    }
                     if (state.folderUriString != null) {
                         IconButton(
                             onClick = { viewModel.rescanFolder() },
@@ -94,7 +132,7 @@ fun LibraryScreen(
                         Icon(Icons.Default.FolderOpen, contentDescription = "Choose EPUB Folder")
                     }
                     IconButton(onClick = onOpenDiagnostics) {
-                        Icon(Icons.Outlined.Build, contentDescription = "Diagnostics")
+                        Icon(Icons.Outlined.Build, contentDescription = "Sync & Diagnostics")
                     }
                 }
             )
@@ -106,7 +144,7 @@ fun LibraryScreen(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp)
         ) {
-            if (state.isScanning) {
+            if (state.isScanning || isSyncing) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
             }

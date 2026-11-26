@@ -8,12 +8,21 @@ import com.andrei.epubsync.analytics.ReadingPaceTracker
 import com.andrei.epubsync.data.db.AppDatabase
 import com.andrei.epubsync.data.scanner.LibraryScanner
 import com.andrei.epubsync.reader.ReaderPositionRepository
+import com.andrei.epubsync.sync.GitHubGistSyncAdapter
+import com.andrei.epubsync.sync.SyncEngine
+import com.andrei.epubsync.sync.SyncPrefsStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 class AppContainer(context: Context) {
 
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("epub_sync_prefs", Context.MODE_PRIVATE)
+
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val deviceId: String = prefs.getString("device_id", null) ?: UUID.randomUUID().toString().also {
         prefs.edit().putString("device_id", it).apply()
@@ -44,6 +53,28 @@ class AppContainer(context: Context) {
         deviceId = deviceId,
         deviceLabel = deviceLabel
     )
+
+    val syncPrefsStore = SyncPrefsStore(appContext)
+
+    val syncEngine = SyncEngine(
+        libraryDao = database.libraryDao(),
+        adapter = GitHubGistSyncAdapter(),
+        prefsStore = syncPrefsStore,
+        localDeviceId = deviceId,
+        localDeviceLabel = deviceLabel
+    )
+
+    fun triggerBackgroundSync(minIntervalMs: Long = 0L, forcePush: Boolean = false) {
+        val cfg = syncPrefsStore.state.value
+        if (!cfg.isConfigured) return
+        if (minIntervalMs > 0L) {
+            val lastMs = cfg.lastSyncEpochMs ?: 0L
+            if (System.currentTimeMillis() - lastMs < minIntervalMs) return
+        }
+        appScope.launch {
+            syncEngine.syncNow(forcePushEvenIfClean = forcePush)
+        }
+    }
 }
 
 class EpubSyncApplication : Application() {

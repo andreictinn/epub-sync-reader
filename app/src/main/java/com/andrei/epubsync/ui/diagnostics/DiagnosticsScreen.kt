@@ -15,10 +15,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -26,14 +28,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.andrei.epubsync.data.model.SyncSetupClipboardPayload
 import com.andrei.epubsync.diagnostics.DiagnosticsLogger
+import com.andrei.epubsync.sync.SyncEngine
+import com.andrei.epubsync.sync.SyncPrefsStore
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,16 +51,26 @@ fun DiagnosticsScreen(
     deviceId: String,
     bookCount: Int,
     sessionCount: Int,
+    syncPrefsStore: SyncPrefsStore,
+    syncEngine: SyncEngine,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val logs by DiagnosticsLogger.entries.collectAsStateWithLifecycle()
-    var copyBanner by remember { mutableStateOf<String?>(null) }
+    val syncConfig by syncPrefsStore.state.collectAsStateWithLifecycle()
+    val isSyncing by syncEngine.isSyncing.collectAsStateWithLifecycle()
+
+    var gistIdDraft by remember(syncConfig.gistId) { mutableStateOf(syncConfig.gistId) }
+    var tokenDraft by remember(syncConfig.githubToken) { mutableStateOf(syncConfig.githubToken) }
+    var bannerText by remember { mutableStateOf<String?>(null) }
+
+    val clipboardJson = remember { Json { ignoreUnknownKeys = true } }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Diagnostics") },
+                title = { Text("Sync & Diagnostics") },
                 navigationIcon = {
                     OutlinedButton(onClick = onBack, modifier = Modifier.padding(start = 8.dp)) {
                         Text("Back")
@@ -68,6 +87,82 @@ fun DiagnosticsScreen(
             contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Private GitHub Gist Sync", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "Syncs bookmarks, finished books, and reading sessions across devices over HTTPS without needing your laptop awake.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        OutlinedTextField(
+                            value = gistIdDraft,
+                            onValueChange = { gistIdDraft = it },
+                            label = { Text("Secret Gist ID") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = tokenDraft,
+                            onValueChange = { tokenDraft = it },
+                            label = { Text("GitHub Token (Gist scope)") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = !isSyncing,
+                                onClick = {
+                                    syncPrefsStore.updateCredentials(gistIdDraft, tokenDraft)
+                                    scope.launch {
+                                        syncEngine.syncNow(forcePushEvenIfClean = true)
+                                    }
+                                }
+                            ) {
+                                Text(if (isSyncing) "Syncing..." else "Save & Sync Now")
+                            }
+
+                            OutlinedButton(
+                                enabled = !isSyncing,
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+                                    if (!clipText.isNullOrBlank()) {
+                                        runCatching {
+                                            clipboardJson.decodeFromString<SyncSetupClipboardPayload>(clipText)
+                                        }.onSuccess { parsed ->
+                                            gistIdDraft = parsed.gistId
+                                            tokenDraft = parsed.token
+                                            syncPrefsStore.updateCredentials(parsed.gistId, parsed.token)
+                                            bannerText = "Loaded sync credentials from clipboard"
+                                            scope.launch { syncEngine.syncNow(forcePushEvenIfClean = true) }
+                                        }.onFailure {
+                                            bannerText = "Clipboard does not contain a valid {gistId, token} JSON snippet"
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text("Paste Setup JSON")
+                            }
+                        }
+
+                        Text(
+                            text = "Status: ${syncConfig.lastSyncSummary}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(
@@ -108,13 +203,13 @@ fun DiagnosticsScreen(
                         onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("epub_sync_logs", DiagnosticsLogger.exportText()))
-                            copyBanner = "Copied ${logs.size} lines to clipboard"
+                            bannerText = "Copied ${logs.size} lines to clipboard"
                         }
                     ) {
                         Text("Copy Logs")
                     }
                 }
-                copyBanner?.let {
+                bannerText?.let {
                     Spacer(Modifier.height(4.dp))
                     Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 }

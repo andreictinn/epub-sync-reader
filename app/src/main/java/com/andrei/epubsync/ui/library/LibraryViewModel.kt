@@ -41,7 +41,8 @@ data class LibraryUiState(
 class LibraryViewModel(
     application: Application,
     private val libraryDao: LibraryDao,
-    private val scanner: LibraryScanner
+    private val scanner: LibraryScanner,
+    private val onRequestBackgroundSync: () -> Unit = {}
 ) : AndroidViewModel(application) {
 
     private val prefs = application.getSharedPreferences("epub_sync_prefs", Application.MODE_PRIVATE)
@@ -154,20 +155,22 @@ class LibraryViewModel(
                 "LibraryViewModel",
                 "Book '${book.title}' marked finished=$nextFinished (year=${year ?: "none"})"
             )
+            onRequestBackgroundSync()
         }
     }
 
     class Factory(
         private val application: Application,
         private val libraryDao: LibraryDao,
-        private val scanner: LibraryScanner
+        private val scanner: LibraryScanner,
+        private val onRequestBackgroundSync: () -> Unit = {}
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             require(modelClass.isAssignableFrom(LibraryViewModel::class.java)) {
                 "Unknown ViewModel class: ${modelClass.name}"
             }
-            return LibraryViewModel(application, libraryDao, scanner) as T
+            return LibraryViewModel(application, libraryDao, scanner, onRequestBackgroundSync) as T
         }
     }
 }

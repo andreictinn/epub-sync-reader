@@ -125,6 +125,7 @@ fun ReaderScreen(
     libraryDao: LibraryDao,
     positionRepo: ReaderPositionRepository,
     paceTracker: ReadingPaceTracker,
+    onRequestBackgroundSync: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -186,7 +187,7 @@ fun ReaderScreen(
         }
     }
 
-    fun flushBookmarkAndEndSession() {
+    fun flushBookmarkAndEndSession(triggerRemoteSync: Boolean = false) {
         val loc = currentLocator
         scope.launch {
             if (loc != null) {
@@ -194,6 +195,9 @@ fun ReaderScreen(
             }
             paceTracker.finishAndPersistSession()
             bookSessions = libraryDao.getSessionsForBook(book.bookHash)
+            if (triggerRemoteSync) {
+                onRequestBackgroundSync()
+            }
         }
     }
 
@@ -258,7 +262,7 @@ fun ReaderScreen(
                     }
                 }
                 Lifecycle.Event.ON_STOP -> {
-                    flushBookmarkAndEndSession()
+                    flushBookmarkAndEndSession(triggerRemoteSync = true)
                 }
                 else -> Unit
             }
@@ -277,7 +281,7 @@ fun ReaderScreen(
             if (existingFrag != null && !fm.isStateSaved) {
                 fm.beginTransaction().remove(existingFrag).commitNowAllowingStateLoss()
             }
-            flushBookmarkAndEndSession()
+            flushBookmarkAndEndSession(triggerRemoteSync = true)
             publication?.close()
         }
     }

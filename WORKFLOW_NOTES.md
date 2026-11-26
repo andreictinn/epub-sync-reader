@@ -30,6 +30,10 @@
 7. **Why Vertical-Slice Device Testing Beats Big-Batch Coding (`No view found for id` Catch):**
    - Testing Slice 1 immediately on the Pixel 11 Pro with 17 real EPUBs proved folder scanning worked on the first try, and immediately caught a Compose <-> Android Fragment timing bug inherited from the handover (`commitNowAllowingStateLoss()` running inside `AndroidView.factory` before `FragmentContainerView` was attached to the window).
    - Pulling `adb logcat -b crash` pinpointed the exact line in 2 seconds (`doOnAttach` fixes it deterministically) instead of debugging 5 milestones of entangled code later.
+8. **Code vs. Secrets Separation & Lifecycle-Safe Background Sync (Slice 2):**
+   - *Security Rule:* Never hardcode API tokens in Git or bake them into `.apk` `BuildConfig` constants (GitHub automatically revokes tokens found in uploaded release artifacts). Instead, store `gistId` and `githubToken` strictly inside Android's private `SharedPreferences`, provisioned cleanly over USB (`adb`) or clipboard JSON.
+   - *Coroutine Lifecycle Rule:* Triggering sync on `ReaderScreen`'s UI coroutine scope would cancel the HTTPS request the instant the user navigates back to `LibraryScreen`. Running sync on `AppContainer.appScope` (`SupervisorJob`) ensures background sync completes reliably after closing a book.
+   - *Merge Ordering Rule:* Always **Pull -> Merge -> Push** (rather than Push-before-Pull) so an older offline device never overwrites newer reading progress on the remote Gist.
 
 ---
 

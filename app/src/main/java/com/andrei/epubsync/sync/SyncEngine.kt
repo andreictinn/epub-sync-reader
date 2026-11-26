@@ -1,0 +1,275 @@
+package com.andrei.epubsync.sync
+
+import com.andrei.epubsync.data.db.BookEntity
+import com.andrei.epubsync.data.db.LibraryDao
+import com.andrei.epubsync.data.db.ReadingPositionEntity
+import com.andrei.epubsync.data.db.ReadingSessionEntity
+import com.andrei.epubsync.data.model.BookSyncPayload
+import com.andrei.epubsync.data.model.ReadingPositionPayload
+import com.andrei.epubsync.data.model.ReadingSessionPayload
+import com.andrei.epubsync.data.model.SyncBundlePayload
+import com.andrei.epubsync.data.model.SyncResult
+import com.andrei.epubsync.diagnostics.DiagnosticsLogger
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.math.abs
+
+class SyncEngine(
+    private val libraryDao: LibraryDao,
+    private val adapter: SyncAdapter,
+    private val prefsStore: SyncPrefsStore,
+    private val localDeviceId: String,
+    private val localDeviceLabel: String
+) {
+    private val tag = "SyncEngine"
+    private val syncMutex = Mutex()
+
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
+    fun shouldAcceptRemotePosition(
+        local: ReadingPositionEntity?,
+        remote: ReadingPositionPayload
+    ): Boolean {
+        if (local == null) return true
+        val timeDelta = remote.updatedAtEpochMs - local.updatedAtEpochMs
+        if (abs(timeDelta) <= 5_000L && remote.sourceDeviceId != local.sourceDeviceId) {
+            return remote.progression > local.progression
+        }
+        return remote.updatedAtEpochMs > local.updatedAtEpochMs
+    }
+
+    suspend fun syncNow(forcePushEvenIfClean: Boolean = false): SyncResult = syncMutex.withLock {
+        val cfg = prefsStore.state.value
+        if (!cfg.isConfigured) {
+            return@withLock SyncResult.NotConfigured
+        }
+
+        _isSyncing.value = true
+        try {
+            val remoteRes = adapter.fetchRemoteBundle(cfg.gistId, cfg.githubToken)
+            if (remoteRes.isFailure) {
+                val msg = remoteRes.exceptionOrNull()?.message ?: "Unable to reach GitHub Gist"
+                prefsStore.recordSyncOutcome("Sync error: $msg")
+                return@withLock SyncResult.Error(msg)
+            }
+
+            val remoteBundle = remoteRes.getOrNull()
+            val now = System.currentTimeMillis()
+
+            var pulledBooks = 0
+            var pulledPositions = 0
+            var pulledSessions = 0
+
+            // 1. Merge Books (preserve localUri & coverCachePath; earliest startedAt; latest updatedAt wins finished status)
+            val localBooksByHash = libraryDao.getAllBooks().associateBy { it.bookHash }.toMutableMap()
+            for (rBook in remoteBundle?.books.orEmpty()) {
+                val local = localBooksByHash[rBook.bookHash]
+                if (local == null) {
+                    val inserted = BookEntity(
+                        bookHash = rBook.bookHash,
+                        title = rBook.title,
+                        author = rBook.author,
+                        localUri = null,
+                        coverCachePath = null,
+                        fileSizeBytes = rBook.fileSizeBytes,
+                        isFinished = rBook.isFinished,
+                        startedAtEpochMs = rBook.startedAtEpochMs,
+                        finishedAtEpochMs = rBook.finishedAtEpochMs,
+                        finishedYear = rBook.finishedYear,
+                        addedAtEpochMs = rBook.addedAtEpochMs,
+                        updatedAtEpochMs = rBook.updatedAtEpochMs,
+                        needsSync = false
+                    )
+                    libraryDao.upsertBook(inserted)
+                    localBooksByHash[rBook.bookHash] = inserted
+                    pulledBooks++
+                } else {
+                    val earliestStart = listOfNotNull(local.startedAtEpochMs, rBook.startedAtEpochMs).minOrNull()
+                    val remoteNewer = rBook.updatedAtEpochMs > local.updatedAtEpochMs
+                    val merged = local.copy(
+                        title = local.title.ifBlank { rBook.title },
+                        author = local.author ?: rBook.author,
+                        startedAtEpochMs = earliestStart,
+                        isFinished = if (remoteNewer) rBook.isFinished else local.isFinished,
+                        finishedAtEpochMs = if (remoteNewer) rBook.finishedAtEpochMs else local.finishedAtEpochMs,
+                        finishedYear = if (remoteNewer) rBook.finishedYear else local.finishedYear,
+                        updatedAtEpochMs = maxOf(local.updatedAtEpochMs, rBook.updatedAtEpochMs),
+                        needsSync = if (remoteNewer) false else local.needsSync
+                    )
+                    if (merged != local) {
+                        libraryDao.upsertBook(merged)
+                        localBooksByHash[rBook.bookHash] = merged
+                        if (remoteNewer) pulledBooks++
+                    }
+                }
+            }
+
+            // 2. Merge Reading Positions
+            val localPosByHash = libraryDao.getAllPositions().associateBy { it.bookHash }.toMutableMap()
+            for (rPos in remoteBundle?.positions.orEmpty()) {
+                val local = localPosByHash[rPos.bookHash]
+                if (shouldAcceptRemotePosition(local, rPos)) {
+                    val updated = ReadingPositionEntity(
+                        bookHash = rPos.bookHash,
+                        locatorJson = rPos.locatorJson,
+                        progression = rPos.progression.coerceIn(0.0, 1.0),
+                        quoteSnippet = rPos.quoteSnippet,
+                        updatedAtEpochMs = rPos.updatedAtEpochMs,
+                        sourceDeviceId = rPos.sourceDeviceId,
+                        sourceDeviceLabel = rPos.sourceDeviceLabel,
+                        needsSync = false,
+                        lastSyncedAtEpochMs = now
+                    )
+                    libraryDao.upsertPosition(updated)
+                    localPosByHash[rPos.bookHash] = updated
+                    pulledPositions++
+                }
+            }
+
+            // 3. Merge Reading Sessions (lossless append-only union by UUID sessionId)
+            val localSessionsById = libraryDao.getAllSessions().associateBy { it.sessionId }.toMutableMap()
+            for (rSess in remoteBundle?.sessions.orEmpty()) {
+                if (!localSessionsById.containsKey(rSess.sessionId)) {
+                    val entity = ReadingSessionEntity(
+                        sessionId = rSess.sessionId,
+                        bookHash = rSess.bookHash,
+                        deviceId = rSess.deviceId,
+                        deviceLabel = rSess.deviceLabel,
+                        startedAtEpochMs = rSess.startedAtEpochMs,
+                        endedAtEpochMs = rSess.endedAtEpochMs,
+                        activeDurationMs = rSess.activeDurationMs,
+                        startProgression = rSess.startProgression,
+                        endProgression = rSess.endProgression,
+                        needsSync = false
+                    )
+                    libraryDao.insertSession(entity)
+                    localSessionsById[rSess.sessionId] = entity
+                    pulledSessions++
+                }
+            }
+
+            // 4. Determine whether remote Gist needs an updated push
+            val allBooks = libraryDao.getAllBooks()
+            val allPositions = libraryDao.getAllPositions()
+            val allSessions = libraryDao.getAllSessions()
+
+            val hasLocalDirty = allBooks.any { it.needsSync } ||
+                allPositions.any { it.needsSync } ||
+                allSessions.any { it.needsSync }
+
+            val remoteBookCount = remoteBundle?.books?.size ?: 0
+            val remotePosCount = remoteBundle?.positions?.size ?: 0
+            val remoteSessCount = remoteBundle?.sessions?.size ?: 0
+
+            val shouldPush = forcePushEvenIfClean ||
+                remoteBundle == null ||
+                hasLocalDirty ||
+                allBooks.size > remoteBookCount ||
+                allPositions.size > remotePosCount ||
+                allSessions.size > remoteSessCount
+
+            var pushed = false
+            if (shouldPush) {
+                val mergedBundle = SyncBundlePayload(
+                    schemaVersion = 1,
+                    exportedAtEpochMs = now,
+                    exportedByDeviceId = localDeviceId,
+                    exportedByDeviceLabel = localDeviceLabel,
+                    books = allBooks
+                        .sortedBy { it.title.lowercase() }
+                        .map { b ->
+                            BookSyncPayload(
+                                bookHash = b.bookHash,
+                                title = b.title,
+                                author = b.author,
+                                fileSizeBytes = b.fileSizeBytes,
+                                isFinished = b.isFinished,
+                                startedAtEpochMs = b.startedAtEpochMs,
+                                finishedAtEpochMs = b.finishedAtEpochMs,
+                                finishedYear = b.finishedYear,
+                                addedAtEpochMs = b.addedAtEpochMs,
+                                updatedAtEpochMs = b.updatedAtEpochMs
+                            )
+                        },
+                    positions = allPositions
+                        .sortedByDescending { it.updatedAtEpochMs }
+                        .map { p ->
+                            ReadingPositionPayload(
+                                bookHash = p.bookHash,
+                                locatorJson = p.locatorJson,
+                                progression = p.progression,
+                                quoteSnippet = p.quoteSnippet,
+                                updatedAtEpochMs = p.updatedAtEpochMs,
+                                sourceDeviceId = p.sourceDeviceId,
+                                sourceDeviceLabel = p.sourceDeviceLabel
+                            )
+                        },
+                    sessions = allSessions
+                        .sortedByDescending { it.startedAtEpochMs }
+                        .map { s ->
+                            ReadingSessionPayload(
+                                sessionId = s.sessionId,
+                                bookHash = s.bookHash,
+                                deviceId = s.deviceId,
+                                deviceLabel = s.deviceLabel,
+                                startedAtEpochMs = s.startedAtEpochMs,
+                                endedAtEpochMs = s.endedAtEpochMs,
+                                activeDurationMs = s.activeDurationMs,
+                                startProgression = s.startProgression,
+                                endProgression = s.endProgression
+                            )
+                        }
+                )
+
+                val pushRes = adapter.pushRemoteBundle(cfg.gistId, cfg.githubToken, mergedBundle)
+                if (pushRes.isFailure) {
+                    val msg = pushRes.exceptionOrNull()?.message ?: "Failed pushing Gist bundle"
+                    prefsStore.recordSyncOutcome("Push error: $msg")
+                    return@withLock SyncResult.Error(msg)
+                }
+
+                pushed = true
+                if (allBooks.isNotEmpty()) {
+                    libraryDao.markBooksSynced(allBooks.map { it.bookHash })
+                }
+                for (p in allPositions) {
+                    if (p.needsSync) {
+                        libraryDao.upsertPosition(p.copy(needsSync = false, lastSyncedAtEpochMs = now))
+                    }
+                }
+                val dirtySessionIds = allSessions.filter { it.needsSync }.map { it.sessionId }
+                if (dirtySessionIds.isNotEmpty()) {
+                    libraryDao.markSessionsSynced(dirtySessionIds)
+                }
+            }
+
+            val summary = buildString {
+                append("Synced")
+                val pulledTotal = pulledPositions + pulledBooks + pulledSessions
+                if (pulledTotal > 0) {
+                    append(" (pulled $pulledPositions pos, $pulledBooks books, $pulledSessions sessions)")
+                } else if (pushed) {
+                    append(" (pushed latest changes)")
+                } else {
+                    append(" (up to date)")
+                }
+            }
+            prefsStore.recordSyncOutcome(summary = summary, syncedAtEpochMs = now)
+            DiagnosticsLogger.log("INFO", tag, summary)
+
+            SyncResult.Success(
+                pulledPositions = pulledPositions,
+                pulledBooks = pulledBooks,
+                pulledSessions = pulledSessions,
+                pushedBundle = pushed,
+                syncedAtEpochMs = now
+            )
+        } finally {
+            _isSyncing.value = false
+        }
+    }
+}
