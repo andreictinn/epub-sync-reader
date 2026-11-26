@@ -1,0 +1,50 @@
+# AI App Development — Workflow & Kaizen Log
+
+**Owner:** Andrei Constantin  
+**Project:** Local-First EPUB Sync Reader (Android: Pixel 11 Pro & Fire Max 11 + PC LAN Sync)  
+**Started:** 2026-11-26
+
+---
+
+## 1. Baseline & Operating Principles
+- **Developer Baseline (Start of Project):** Strong Product Ownership, data/SQL/Python logic, and Lean/Agile foundation; 2/5 hands-on familiarity with Git, app architecture layers, and local CLI builds.
+- **Machine Baseline (2026-11-26):** Clean Windows installation. Git, JDK, Android SDK/`adb`, Gradle, GitHub CLI, and standalone Python are not yet installed.
+- **Core Rule:** Pull prerequisites *just in time*. Prefer lean CLI tooling over multi-gigabyte IDE bloat unless visual tooling adds clear value.
+
+---
+
+## 2. What Works (Keep Doing)
+1. **Using Chat AI for Product Discovery & Data Modelling:**
+   - Exploring domain invariants in chat produced genuinely strong architectural decisions—specifically keying books by **SHA-256 content hash (`bookHash`)** rather than file path, and keeping `localUri` nullable so deleting an EPUB file never erases reading history.
+2. **Defining Clear Constraints Early:**
+   - Locking in "$0 cloud cost", "offline-first", and target hardware (4 GB RAM Fire Max 11 + microSD) upfront prevented cloud-SDK bloat and highlighted real hardware constraints early.
+3. **Challenging Operational Friction Before Coding ("Laptop Hub" Catch):**
+   - Asking *"How will this behave in daily life?"* caught that a LAN Python server would force keeping the laptop awake just to sync pages between phone and tablet. Switching to a **Private GitHub Gist JSON bundle** keeps $0 cost and Fire OS compatibility while removing the laptop from the daily loop and creating a ready-made JSON feed for future Python/Power BI analysis.
+4. **Plain-Language Mental Model Checks:**
+   - Translating terms like *"Native Android + Gist HTTPS + APK"* into everyday analogies (home-screen app icon vs. silent background bookmark locker vs. `.exe`-style installer) immediately cleared up ambiguity ("Am I reading in a Chrome tab?") before writing any code.
+5. **Fast Compiler Feedback + Bytecode Inspection Over Guessing:**
+   - When the first compile flagged a single package mismatch (`DirectionalNavigationAdapter`), inspecting the actual downloaded `.aar` in the local Gradle cache (`javap`) resolved the exact package and constructor in seconds—leading straight to a clean `testDebugUnitTest assembleDebug` pass on the second run.
+
+---
+
+## 3. What Doesn't Work / Pitfalls Caught (Avoid or Adjust)
+1. **Multi-Milestone Code Generation Without a Compiler Loop ("Big Batch WIP"):**
+   - *Observation:* Generating Milestones 1–5 in chat produced ~11 files of plausible Kotlin while leaving 13 supporting files unwritten and zero lines compiled.
+   - *Consequence:* Unvalidated code accumulated **API hallucinations** (e.g., non-existent `EpubNavigatorFactory.createFragmentWithBuffer` in Readium 3.4, deprecated `onTap` listener breaking page turns, calling `suspend` functions synchronously) and **lifecycle bugs** (instantiating `RoomDatabase` inside `MainActivity.onCreate`, causing duplicate DB instances on screen/theme changes; double-flushing reading sessions on pause/stop/dispose).
+   - *Adjustment:* Use chat/planning for **North Star architecture**, but build in **thin, compiled vertical slices** inside the workspace (Slice 1 compiles and opens a book -> Slice 2 saves position -> Slice 3 syncs -> Slice 4 tracks analytics).
+2. **Trusting Bleeding-Edge Version Numbers from Chat Models:**
+   - *Observation:* The handover specified unverified/bleeding-edge version combinations (`compileSdk = 37`, Gradle `8.13.2`, Compose BOM `2026.11.01`) and bash `.sh` scripts for a Windows machine.
+   - *Adjustment:* Always let the workspace agent verify real Maven Central / Google Maven compatibility matrices and write PowerShell (`.ps1`) scripts native to Windows.
+   - *Concrete Catch During Build Setup:* Readium `3.4.0` requires Kotlin `2.4.20+` / `compileSdk = 37`, which conflicted with the handover's Kotlin `2.2.21` / Gradle `8.13` spec, and Readium 3.x strictly requires `isCoreLibraryDesugaringEnabled = true` (omitted in handover). Locking onto the verified LTS matrix (**Readium `3.1.2` + Kotlin `2.1.21` + AGP `8.9.1` + Room `2.7.1` + JDK 21**) avoided build-configuration rabbit holes.
+3. **Naive Sync Primary Keys Across Multiple Devices:**
+   - *Observation:* Auto-increment integer IDs on `reading_sessions` collide as soon as two offline devices (Pixel + Fire Max 11) sync to the same JSON store.
+   - *Adjustment:* Use UUIDs (`sessionId`) for append-only session logs and `updatedAtEpochMs` on books/positions for deterministic merge.
+
+---
+
+## 4. Installed Lean Toolchain (As-Built Reference)
+- **Git (`2.56.1`):** `C:\AI dev\Git\cmd\git.exe`
+- **JDK 21 LTS (Eclipse Temurin):** `C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot`
+- **GitHub CLI (`gh 2.106.0`):** Installed via `winget` (`C:\Program Files\GitHub CLI\gh.exe`)
+- **Android Command-Line SDK (`~1.2 GB`, no Android Studio IDE bloat):** `C:\Users\andre\AppData\Local\Android\Sdk` (`platform-tools` / `adb.exe`, `platforms;android-36`, `build-tools;35.0.0`)
+- **Gradle Wrapper (`8.11.1`):** Self-contained inside the repository (`.\gradlew.bat`)

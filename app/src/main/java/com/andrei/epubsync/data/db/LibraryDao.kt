@@ -1,0 +1,106 @@
+package com.andrei.epubsync.data.db
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Upsert
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface LibraryDao {
+
+    @Query("SELECT * FROM books ORDER BY title COLLATE NOCASE ASC")
+    fun observeAllBooks(): Flow<List<BookEntity>>
+
+    @Query("SELECT * FROM books")
+    suspend fun getAllBooks(): List<BookEntity>
+
+    @Query("SELECT * FROM books WHERE bookHash = :bookHash LIMIT 1")
+    suspend fun getBookByHash(bookHash: String): BookEntity?
+
+    @Upsert
+    suspend fun upsertBook(book: BookEntity)
+
+    @Query("SELECT * FROM books WHERE needsSync = 1")
+    suspend fun getPendingSyncBooks(): List<BookEntity>
+
+    @Query("UPDATE books SET needsSync = 0 WHERE bookHash IN (:bookHashes)")
+    suspend fun markBooksSynced(bookHashes: List<String>)
+
+    @Query(
+        """
+        UPDATE books
+        SET isFinished = :isFinished,
+            finishedAtEpochMs = :finishedAtEpochMs,
+            finishedYear = :finishedYear,
+            updatedAtEpochMs = :updatedAtEpochMs,
+            needsSync = 1
+        WHERE bookHash = :bookHash
+        """
+    )
+    suspend fun updateFinishedStatus(
+        bookHash: String,
+        isFinished: Boolean,
+        finishedAtEpochMs: Long?,
+        finishedYear: Int?,
+        updatedAtEpochMs: Long
+    )
+
+    @Query(
+        """
+        UPDATE books
+        SET startedAtEpochMs = COALESCE(startedAtEpochMs, :startedAtEpochMs),
+            updatedAtEpochMs = :updatedAtEpochMs,
+            needsSync = 1
+        WHERE bookHash = :bookHash
+        """
+    )
+    suspend fun markBookStartedIfUnset(
+        bookHash: String,
+        startedAtEpochMs: Long,
+        updatedAtEpochMs: Long
+    )
+
+    @Query("SELECT * FROM reading_positions")
+    fun observeAllPositions(): Flow<List<ReadingPositionEntity>>
+
+    @Query("SELECT * FROM reading_positions")
+    suspend fun getAllPositions(): List<ReadingPositionEntity>
+
+    @Query("SELECT * FROM reading_positions WHERE bookHash = :bookHash")
+    suspend fun getPosition(bookHash: String): ReadingPositionEntity?
+
+    @Upsert
+    suspend fun upsertPosition(position: ReadingPositionEntity)
+
+    @Query("SELECT * FROM reading_positions WHERE needsSync = 1")
+    suspend fun getPendingSyncPositions(): List<ReadingPositionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSession(session: ReadingSessionEntity)
+
+    @Upsert
+    suspend fun upsertSession(session: ReadingSessionEntity)
+
+    @Query("SELECT * FROM reading_sessions ORDER BY startedAtEpochMs DESC")
+    fun observeAllSessions(): Flow<List<ReadingSessionEntity>>
+
+    @Query("SELECT * FROM reading_sessions")
+    suspend fun getAllSessions(): List<ReadingSessionEntity>
+
+    @Query("SELECT * FROM reading_sessions WHERE bookHash = :bookHash ORDER BY startedAtEpochMs DESC")
+    suspend fun getSessionsForBook(bookHash: String): List<ReadingSessionEntity>
+
+    @Query("SELECT * FROM reading_sessions WHERE needsSync = 1")
+    suspend fun getPendingSyncSessions(): List<ReadingSessionEntity>
+
+    @Query("UPDATE reading_sessions SET needsSync = 0 WHERE sessionId IN (:sessionIds)")
+    suspend fun markSessionsSynced(sessionIds: List<String>)
+
+    @Query("SELECT * FROM file_fingerprint_cache WHERE uriString = :uriString LIMIT 1")
+    suspend fun getCachedFingerprint(uriString: String): FileFingerprintCacheEntity?
+
+    @Upsert
+    suspend fun upsertCachedFingerprint(entry: FileFingerprintCacheEntity)
+}

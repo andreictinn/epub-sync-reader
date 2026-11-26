@@ -1,0 +1,31 @@
+package com.andrei.epubsync.data.db
+
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(
+    tableName = "books",
+    indices = [
+        Index(value = ["title"]),
+        Index(value = ["author"]),
+        Index(value = ["finishedAtEpochMs"]),
+        Index(value = ["finishedYear"])
+    ]
+)
+data class BookEntity(
+    @PrimaryKey
+    val bookHash: String,
+    val title: String,
+    val author: String? = null,
+    val localUri: String? = null,
+    val coverCachePath: String? = null,
+    val fileSizeBytes: Long? = null,
+    val isFinished: Boolean = false,
+    val startedAtEpochMs: Long? = null,
+    val finishedAtEpochMs: Long? = null,
+    val finishedYear: Int? = null,
+    val addedAtEpochMs: Long,
+    val updatedAtEpochMs: Long = addedAtEpochMs,
+    val needsSync: Boolean = true
+)

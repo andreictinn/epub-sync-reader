@@ -1,0 +1,33 @@
+# Build outputs
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.jar
+*.war
+*.ear
+*.aar
+*.so
+
+.gradle/
+build/
+app/build/
+out/
+
+# Local environment & signing secrets
+local.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+
+# IDE / OS metadata
+.idea/
+*.iml
+*.hprof
+.DS_Store
+Thumbs.db
+
+# Local test artifacts & books
+*.epub
