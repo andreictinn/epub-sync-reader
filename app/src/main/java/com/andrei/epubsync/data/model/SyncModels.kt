@@ -48,7 +48,8 @@ data class SyncBundlePayload(
     val exportedByDeviceLabel: String,
     val books: List<BookSyncPayload> = emptyList(),
     val positions: List<ReadingPositionPayload> = emptyList(),
-    val sessions: List<ReadingSessionPayload> = emptyList()
+    val sessions: List<ReadingSessionPayload> = emptyList(),
+    val deletedBookHashes: List<String> = emptyList()
 )
 
 @Serializable

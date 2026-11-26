@@ -40,6 +40,11 @@
    - *Android Signing Note for Future Over-The-Air Updates:* Android requires app updates to share the same signing certificate. Laptop USB builds use `~/.android/debug.keystore`; if switching between laptop-built APKs and GitHub Actions cloud-built APKs on the same device without uninstalling first, configure the same keystore in GitHub Repository Secrets.
 10. **Blanket `*.jar` in `.gitignore` Breaks `./gradlew` in CI:**
    - *Catch:* The handover's `.gitignore` included `*.jar` without `!gradle/wrapper/gradle-wrapper.jar`. Local builds succeeded because `gradle-wrapper.jar` existed on disk, while GitHub Actions failed immediately with `ClassNotFoundException: org.gradle.wrapper.GradleWrapperMain`. Always whitelist `!gradle/wrapper/gradle-wrapper.jar` in Gradle projects.
+11. **Windows Explorer MTP Truncation vs. Content-Addressed `adb` Sync:**
+   - *Catch:* Copying 250+ EPUBs via Windows Explorer MTP silently stopped alphabetically around `T–Y` (due to MTP batch limits and >260-char `MAX_PATH` Anna's Archive filenames). Using `adb` + `sha256sum` pulled all missing files at 35+ MB/s while truncating overly long filenames without altering file content hashes.
+12. **Normalize Metadata In-App Rather Than Mutating EPUB ZIPs + Tombstone Deletions:**
+   - *Why:* Editing internal `.opf` XML inside an `.epub` changes its `SHA-256` `bookHash` and orphans synced bookmarks. Normalizing titles/authors inside `MetadataNormalizer.kt` fixes messy publisher metadata permanently while preserving hashes; adding `deletedBookHashes` tombstones prevents pruned duplicate editions from resurrecting across devices on sync.
+   - *Unit Test Save:* JUnit caught a greedy case-insensitive regex eating book titles in 2 milliseconds before deploying to any device.
 
 ---
 

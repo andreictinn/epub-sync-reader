@@ -22,6 +22,12 @@ interface LibraryDao {
     @Upsert
     suspend fun upsertBook(book: BookEntity)
 
+    @Query("DELETE FROM books WHERE bookHash IN (:bookHashes)")
+    suspend fun deleteBooksByHashes(bookHashes: List<String>)
+
+    @Query("DELETE FROM reading_positions WHERE bookHash IN (:bookHashes)")
+    suspend fun deletePositionsByHashes(bookHashes: List<String>)
+
     @Query("SELECT * FROM books WHERE needsSync = 1")
     suspend fun getPendingSyncBooks(): List<BookEntity>
 

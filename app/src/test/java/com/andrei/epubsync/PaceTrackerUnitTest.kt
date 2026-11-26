@@ -55,6 +55,8 @@ class PaceTrackerUnitTest {
         override suspend fun getAllBooks(): List<BookEntity> = emptyList()
         override suspend fun getBookByHash(bookHash: String): BookEntity? = null
         override suspend fun upsertBook(book: BookEntity) {}
+        override suspend fun deleteBooksByHashes(bookHashes: List<String>) {}
+        override suspend fun deletePositionsByHashes(bookHashes: List<String>) {}
         override suspend fun getPendingSyncBooks(): List<BookEntity> = emptyList()
         override suspend fun updateCoverCachePath(bookHash: String, coverCachePath: String) {}
         override suspend fun markBooksSynced(bookHashes: List<String>) {}

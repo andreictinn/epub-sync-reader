@@ -71,4 +71,13 @@ class SyncPrefsStore(context: Context) {
             lastSyncSummary = summary
         )
     }
+
+    fun getTombstoneBookHashes(): Set<String> =
+        prefs.getStringSet("deleted_book_hashes", emptySet())?.toSet().orEmpty()
+
+    fun addTombstoneBookHashes(hashes: Collection<String>) {
+        if (hashes.isEmpty()) return
+        val updated = getTombstoneBookHashes().toMutableSet().apply { addAll(hashes) }
+        prefs.edit().putStringSet("deleted_book_hashes", updated).apply()
+    }
 }

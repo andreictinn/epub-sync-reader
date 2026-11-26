@@ -12,6 +12,7 @@ import com.andrei.epubsync.data.db.LibraryDao
 import com.andrei.epubsync.data.db.ReadingPositionEntity
 import com.andrei.epubsync.data.scanner.EpubCoverCache
 import com.andrei.epubsync.data.scanner.LibraryScanner
+import com.andrei.epubsync.data.scanner.MetadataNormalizer
 import com.andrei.epubsync.data.scanner.ScanSummary
 import com.andrei.epubsync.diagnostics.DiagnosticsLogger
 import kotlinx.coroutines.Dispatchers
@@ -52,15 +53,38 @@ class LibraryViewModel(
     private val folderUriString = MutableStateFlow(prefs.getString("library_tree_uri", null))
 
     init {
-        backfillMissingCovers()
+        normalizeExistingMetadataAndCovers()
     }
 
-    private fun backfillMissingCovers() {
+    private fun normalizeExistingMetadataAndCovers() {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 val appContext = getApplication<Application>()
                 val existing = libraryDao.getAllBooks()
+                var cleanedCount = 0
+                val now = System.currentTimeMillis()
+
                 for (book in existing) {
+                    val decodedLeaf = book.localUri?.let { raw ->
+                        Uri.decode(raw).substringAfterLast('/').substringAfterLast(':')
+                    }
+                    val cleaned = MetadataNormalizer.normalize(
+                        rawTitle = book.title,
+                        rawAuthor = book.author,
+                        fallbackFileName = decodedLeaf
+                    )
+                    if (cleaned.title != book.title || cleaned.author != book.author) {
+                        libraryDao.upsertBook(
+                            book.copy(
+                                title = cleaned.title,
+                                author = cleaned.author,
+                                updatedAtEpochMs = now,
+                                needsSync = true
+                            )
+                        )
+                        cleanedCount++
+                    }
+
                     val rawUri = book.localUri
                     if (!rawUri.isNullOrBlank() && !EpubCoverCache.hasValidCachedEntry(book.coverCachePath)) {
                         val path = EpubCoverCache.extractAndCacheCover(
@@ -70,6 +94,15 @@ class LibraryViewModel(
                         )
                         libraryDao.updateCoverCachePath(book.bookHash, path)
                     }
+                }
+
+                if (cleanedCount > 0) {
+                    DiagnosticsLogger.log(
+                        "INFO",
+                        "LibraryViewModel",
+                        "Normalized titles/authors on $cleanedCount existing books"
+                    )
+                    onRequestBackgroundSync()
                 }
             }
         }

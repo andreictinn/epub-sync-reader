@@ -135,6 +135,12 @@ class SyncMergeUnitTest {
         override suspend fun getAllBooks(): List<BookEntity> = books.values.toList()
         override suspend fun getBookByHash(bookHash: String): BookEntity? = books[bookHash]
         override suspend fun upsertBook(book: BookEntity) { books[book.bookHash] = book }
+        override suspend fun deleteBooksByHashes(bookHashes: List<String>) {
+            bookHashes.forEach { books.remove(it) }
+        }
+        override suspend fun deletePositionsByHashes(bookHashes: List<String>) {
+            bookHashes.forEach { positions.remove(it) }
+        }
         override suspend fun getPendingSyncBooks(): List<BookEntity> = books.values.filter { it.needsSync }
         override suspend fun updateCoverCachePath(bookHash: String, coverCachePath: String) {}
         override suspend fun markBooksSynced(bookHashes: List<String>) {}

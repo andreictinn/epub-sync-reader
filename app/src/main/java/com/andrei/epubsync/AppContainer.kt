@@ -29,7 +29,10 @@ class AppContainer(context: Context) {
     }
 
     val deviceLabel: String = prefs.getString("device_label", null)
-        ?: "${Build.MANUFACTURER.replaceFirstChar { c -> c.uppercase() }} ${Build.MODEL}"
+        ?: when (Build.MODEL) {
+            "KFSNWI" -> "Amazon Fire Max 11"
+            else -> "${Build.MANUFACTURER.replaceFirstChar { c -> c.uppercase() }} ${Build.MODEL}"
+        }
 
     val database: AppDatabase = Room.databaseBuilder(
         appContext,

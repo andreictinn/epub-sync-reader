@@ -60,13 +60,27 @@ class SyncEngine(
             val remoteBundle = remoteRes.getOrNull()
             val now = System.currentTimeMillis()
 
+            // 0. Union deleted-book tombstones so pruned duplicates never resurrect across devices
+            val localTombstones = prefsStore.getTombstoneBookHashes()
+            val remoteTombstones = remoteBundle?.deletedBookHashes.orEmpty().toSet()
+            val allTombstones = localTombstones + remoteTombstones
+            if (remoteTombstones.isNotEmpty()) {
+                prefsStore.addTombstoneBookHashes(remoteTombstones)
+            }
+            if (allTombstones.isNotEmpty()) {
+                val tombstoneList = allTombstones.toList()
+                libraryDao.deleteBooksByHashes(tombstoneList)
+                libraryDao.deletePositionsByHashes(tombstoneList)
+            }
+
             var pulledBooks = 0
             var pulledPositions = 0
             var pulledSessions = 0
 
-            // 1. Merge Books (preserve localUri & coverCachePath; earliest startedAt; latest updatedAt wins finished status)
+            // 1. Merge Books
             val localBooksByHash = libraryDao.getAllBooks().associateBy { it.bookHash }.toMutableMap()
             for (rBook in remoteBundle?.books.orEmpty()) {
+                if (rBook.bookHash in allTombstones) continue
                 val local = localBooksByHash[rBook.bookHash]
                 if (local == null) {
                     val inserted = BookEntity(
@@ -90,9 +104,19 @@ class SyncEngine(
                 } else {
                     val earliestStart = listOfNotNull(local.startedAtEpochMs, rBook.startedAtEpochMs).minOrNull()
                     val remoteNewer = rBook.updatedAtEpochMs > local.updatedAtEpochMs
+                    val nextTitle = if (remoteNewer && rBook.title.isNotBlank()) {
+                        rBook.title
+                    } else {
+                        local.title.ifBlank { rBook.title }
+                    }
+                    val nextAuthor = if (remoteNewer && rBook.author != null) {
+                        rBook.author
+                    } else {
+                        local.author ?: rBook.author
+                    }
                     val merged = local.copy(
-                        title = local.title.ifBlank { rBook.title },
-                        author = local.author ?: rBook.author,
+                        title = nextTitle,
+                        author = nextAuthor,
                         startedAtEpochMs = earliestStart,
                         isFinished = if (remoteNewer) rBook.isFinished else local.isFinished,
                         finishedAtEpochMs = if (remoteNewer) rBook.finishedAtEpochMs else local.finishedAtEpochMs,
@@ -111,6 +135,7 @@ class SyncEngine(
             // 2. Merge Reading Positions
             val localPosByHash = libraryDao.getAllPositions().associateBy { it.bookHash }.toMutableMap()
             for (rPos in remoteBundle?.positions.orEmpty()) {
+                if (rPos.bookHash in allTombstones) continue
                 val local = localPosByHash[rPos.bookHash]
                 if (shouldAcceptRemotePosition(local, rPos)) {
                     val updated = ReadingPositionEntity(
@@ -164,10 +189,13 @@ class SyncEngine(
             val remoteBookCount = remoteBundle?.books?.size ?: 0
             val remotePosCount = remoteBundle?.positions?.size ?: 0
             val remoteSessCount = remoteBundle?.sessions?.size ?: 0
+            val remoteHadTombstonedActive = remoteBundle?.books.orEmpty().any { it.bookHash in allTombstones } ||
+                (allTombstones.size > remoteTombstones.size)
 
             val shouldPush = forcePushEvenIfClean ||
                 remoteBundle == null ||
                 hasLocalDirty ||
+                remoteHadTombstonedActive ||
                 allBooks.size > remoteBookCount ||
                 allPositions.size > remotePosCount ||
                 allSessions.size > remoteSessCount
@@ -222,7 +250,8 @@ class SyncEngine(
                                 startProgression = s.startProgression,
                                 endProgression = s.endProgression
                             )
-                        }
+                        },
+                    deletedBookHashes = allTombstones.sorted()
                 )
 
                 val pushRes = adapter.pushRemoteBundle(cfg.gistId, cfg.githubToken, mergedBundle)

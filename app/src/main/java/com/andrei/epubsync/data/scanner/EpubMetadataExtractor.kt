@@ -27,10 +27,19 @@ object EpubMetadataExtractor {
             .ifBlank { "Untitled Book" }
 
         return runCatching {
-            contentResolver.openInputStream(uri)?.use { stream ->
+            val raw = contentResolver.openInputStream(uri)?.use { stream ->
                 extractFromStream(stream, fallbackTitle)
             } ?: ExtractedEpubMetadata(title = fallbackTitle, author = null)
-        }.getOrDefault(ExtractedEpubMetadata(title = fallbackTitle, author = null))
+            val cleaned = MetadataNormalizer.normalize(
+                rawTitle = raw.title,
+                rawAuthor = raw.author,
+                fallbackFileName = fallbackFileName
+            )
+            ExtractedEpubMetadata(title = cleaned.title, author = cleaned.author)
+        }.getOrElse {
+            val cleaned = MetadataNormalizer.normalize(fallbackTitle, null, fallbackFileName)
+            ExtractedEpubMetadata(title = cleaned.title, author = cleaned.author)
+        }
     }
 
     fun extractFromStream(

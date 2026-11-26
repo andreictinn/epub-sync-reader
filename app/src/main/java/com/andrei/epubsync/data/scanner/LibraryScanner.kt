@@ -82,8 +82,8 @@ class LibraryScanner(
 
                 val entity = if (existing != null) {
                     existing.copy(
-                        title = existing.title.ifBlank { meta.title },
-                        author = existing.author ?: meta.author,
+                        title = meta.title,
+                        author = meta.author ?: existing.author,
                         localUri = uriStr,
                         coverCachePath = coverPath,
                         fileSizeBytes = doc.sizeBytes
