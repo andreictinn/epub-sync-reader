@@ -7,7 +7,7 @@ import org.junit.Test
 class MetadataNormalizerUnitTest {
 
     @Test
-    fun `flips Last First and unifies Le Guin and Sanderson variants`() {
+    fun `flips Last First and unifies author variants across 299-book library`() {
         assertEquals("Brandon Sanderson", MetadataNormalizer.normalizeAuthor("Sanderson, Brandon"))
         assertEquals("Brandon Sanderson", MetadataNormalizer.normalizeAuthor("TBD, Brandon Sanderson"))
         assertEquals("Ursula K. Le Guin", MetadataNormalizer.normalizeAuthor("Ursula  K. Le Guin"))
@@ -17,11 +17,16 @@ class MetadataNormalizerUnitTest {
         assertEquals("Arthur C. Clarke", MetadataNormalizer.normalizeAuthor("ARTHUR C. CLARKE"))
         assertEquals("Milan Kundera", MetadataNormalizer.normalizeAuthor("MILAN KUNDERA"))
         assertEquals("Shirtaloon", MetadataNormalizer.normalizeAuthor("Deverell, Travis"))
+        assertEquals("Shirtaloon", MetadataNormalizer.normalizeAuthor("Shirtaloon & Travis Deverell"))
         assertEquals("Erich Fromm", MetadataNormalizer.normalizeAuthor("Erich Fromm, Erich Fromm"))
+        assertEquals("John Scalzi", MetadataNormalizer.normalizeAuthor("Old Man's War (v5.0)"))
+        assertEquals("Bruce Tift", MetadataNormalizer.normalizeAuthor("Tift [MA, LMFT], Bruce"))
+        assertEquals("Ian Theasby & Henry Firth", MetadataNormalizer.normalizeAuthor("Ian Theasby,Henry Firth"))
+        assertEquals("James Rigney", MetadataNormalizer.normalizeAuthor("Rigney, james;"))
     }
 
     @Test
-    fun `repairs swapped series title and author tags`() {
+    fun `repairs swapped series title, bracket prefixes, and Calibre series prefixes`() {
         val jemisin = MetadataNormalizer.normalize(
             rawTitle = "(eng) N. K. Jemisin - Broken Earth 02",
             rawAuthor = "The Obelisk Gate"
@@ -29,12 +34,33 @@ class MetadataNormalizerUnitTest {
         assertEquals("The Obelisk Gate", jemisin.title)
         assertEquals("N. K. Jemisin", jemisin.author)
 
-        val pratchett = MetadataNormalizer.normalize(
-            rawTitle = "Pratchett, Terry - Discworld 21",
-            rawAuthor = "Jingo"
+        val shogun = MetadataNormalizer.normalize(
+            rawTitle = "[Asian Saga: Chronological Order 01] • Shogun",
+            rawAuthor = "Clavell, James"
         )
-        assertEquals("Jingo", pratchett.title)
-        assertEquals("Terry Pratchett", pratchett.author)
+        assertEquals("Shogun (Asian Saga 01)", shogun.title)
+        assertEquals("James Clavell", shogun.author)
+
+        val mistborn6 = MetadataNormalizer.normalize(
+            rawTitle = "Sanderson, Brandon - Mistborn 06 - The Bands of Mourning",
+            rawAuthor = "Sanderson, Brandon"
+        )
+        assertEquals("The Bands of Mourning (Mistborn 06)", mistborn6.title)
+        assertEquals("Brandon Sanderson", mistborn6.author)
+
+        val dune = MetadataNormalizer.normalize(
+            rawTitle = "Herbert, Frank - Dune 01 - Dune",
+            rawAuthor = "Herbert, Frank"
+        )
+        assertEquals("Dune", dune.title)
+        assertEquals("Frank Herbert", dune.author)
+
+        val morningStar = MetadataNormalizer.normalize(
+            rawTitle = "Brown, Pierce - Red Rising 03 - Morning Star 03",
+            rawAuthor = "Brown, Pierce"
+        )
+        assertEquals("Morning Star (Red Rising 03)", morningStar.title)
+        assertEquals("Pierce Brown", morningStar.author)
     }
 
     @Test

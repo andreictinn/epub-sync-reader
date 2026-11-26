@@ -3,6 +3,8 @@ package com.andrei.epubsync.data.scanner
 import android.content.ContentResolver
 import android.net.Uri
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
@@ -14,11 +16,39 @@ data class ExtractedEpubMetadata(
 
 object EpubMetadataExtractor {
 
+    fun extractFromFile(file: File): ExtractedEpubMetadata {
+        val fallbackTitle = file.name
+            .removeSuffix(".epub")
+            .removeSuffix(".EPUB")
+            .replace('_', ' ')
+            .trim()
+            .ifBlank { "Untitled Book" }
+
+        return runCatching {
+            val raw = FileInputStream(file).use { stream ->
+                extractFromStream(stream, fallbackTitle)
+            }
+            val cleaned = MetadataNormalizer.normalize(
+                rawTitle = raw.title,
+                rawAuthor = raw.author,
+                fallbackFileName = file.name
+            )
+            ExtractedEpubMetadata(title = cleaned.title, author = cleaned.author)
+        }.getOrElse {
+            val cleaned = MetadataNormalizer.normalize(fallbackTitle, null, file.name)
+            ExtractedEpubMetadata(title = cleaned.title, author = cleaned.author)
+        }
+    }
+
     fun extractFromUri(
         contentResolver: ContentResolver,
         uri: Uri,
         fallbackFileName: String
     ): ExtractedEpubMetadata {
+        if (uri.scheme == "file") {
+            val p = uri.path
+            if (!p.isNullOrBlank()) return extractFromFile(File(p))
+        }
         val fallbackTitle = fallbackFileName
             .removeSuffix(".epub")
             .removeSuffix(".EPUB")

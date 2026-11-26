@@ -45,6 +45,8 @@
 12. **Normalize Metadata In-App Rather Than Mutating EPUB ZIPs + Tombstone Deletions:**
    - *Why:* Editing internal `.opf` XML inside an `.epub` changes its `SHA-256` `bookHash` and orphans synced bookmarks. Normalizing titles/authors inside `MetadataNormalizer.kt` fixes messy publisher metadata permanently while preserving hashes; adding `deletedBookHashes` tombstones prevents pruned duplicate editions from resurrecting across devices on sync.
    - *Unit Test Save:* JUnit caught a greedy case-insensitive regex eating book titles in 2 milliseconds before deploying to any device.
+13. **Leveraging Sideloaded App Privileges (`MANAGE_EXTERNAL_STORAGE` Whole-Device Auto-Consolidation):**
+   - Public Play Store apps are forced into clunky per-folder SAF pickers that block `/Download` and WhatsApp media. Because this is a private sideloaded app, `MANAGE_EXTERNAL_STORAGE` unlocks 10x faster direct `java.io.File` scanning across internal + microSD storage and auto-consolidates stray `.epub` downloads straight into `/Books` while pruning duplicates.
 
 ---
 

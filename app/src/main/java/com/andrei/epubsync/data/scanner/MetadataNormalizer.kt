@@ -22,12 +22,18 @@ object MetadataNormalizer {
         "boris arkady" to "Arkady & Boris Strugatsky",
         "deverell, travis" to "Shirtaloon",
         "travis deverell" to "Shirtaloon",
+        "shirtaloon & travis deverell" to "Shirtaloon",
         "n. k jemisin" to "N. K. Jemisin",
         "n k jemisin" to "N. K. Jemisin",
         "n. k. jemisin" to "N. K. Jemisin",
         "b s johnson" to "B. S. Johnson",
         "b. s johnson" to "B. S. Johnson",
-        "robert a heinlein" to "Robert A. Heinlein"
+        "e l james" to "E. L. James",
+        "e. l. james" to "E. L. James",
+        "robert a heinlein" to "Robert A. Heinlein",
+        "alexandre dumas père" to "Alexandre Dumas",
+        "old man's war (v5.0)" to "John Scalzi",
+        "old man's war" to "John Scalzi"
     )
 
     fun normalize(
@@ -78,6 +84,47 @@ object MetadataNormalizer {
             title = title.substring(cleanAuthor.length + 3).trim()
         }
 
+        // 4. Clean leading bracketed series tags & leading numbers so alphabetical sorting works cleanly:
+        // e.g. "[Asian Saga: Chronological Order 01] • Shogun" -> "Shogun (Asian Saga 01)"
+        // e.g. "[Warhammer 40K - The Horus Heresy 03] - Galaxy in Flames" -> "Galaxy in Flames (The Horus Heresy 03)"
+        val bracketLeadMatch = Regex("^\\[([^\\]]+)]\\s*[•·\\-]+\\s*(.+)$").matchEntire(title)
+        if (bracketLeadMatch != null) {
+            val seriesNote = bracketLeadMatch.groupValues[1]
+                .replace(": Chronological Order", "")
+                .replace("Warhammer 40K - ", "")
+                .trim()
+            val mainTitle = bracketLeadMatch.groupValues[2].trim()
+            title = "$mainTitle ($seriesNote)"
+        }
+
+        // Strip leading "07) " ordering prefixes: "07) Krondor's Sons 1 - Prince of the Blood"
+        title = title.replace(Regex("^\\d{1,3}\\)\\s*"), "")
+
+        // Reorder "Book 1 - Shadow of a Dark Queen" -> "Shadow of a Dark Queen (Book 1)"
+        val bookNumLeadMatch = Regex("^(Book\\s+\\d{1,2})\\s+-\\s+(.+)$", RegexOption.IGNORE_CASE).matchEntire(title)
+        if (bookNumLeadMatch != null) {
+            title = "${bookNumLeadMatch.groupValues[2].trim()} (${bookNumLeadMatch.groupValues[1].trim()})"
+        }
+
+        // Reorder Calibre "<Series NN> - <Book Title>" -> "<Book Title> (<Series NN>)"
+        // e.g. "Mistborn 06 - The Bands of Mourning" -> "The Bands of Mourning (Mistborn 06)"
+        // e.g. "Dune 01 - Dune" -> "Dune"
+        val calibreSeriesLead = Regex("^([A-Za-z][A-Za-z0-9'\\s]+?\\s+#?\\d{1,2})\\s*-\\s*(.+)$").matchEntire(title)
+        if (calibreSeriesLead != null) {
+            val seriesPart = calibreSeriesLead.groupValues[1].trim()
+            var mainPart = calibreSeriesLead.groupValues[2].trim()
+            // Strip trailing duplicate number like "Morning Star 03" when series already says "Red Rising 03"
+            val trailingNum = Regex("\\s+0?\\d{1,2}$").find(seriesPart)?.value?.trim()
+            if (trailingNum != null && mainPart.endsWith(" $trailingNum")) {
+                mainPart = mainPart.removeSuffix(" $trailingNum").trim()
+            }
+            title = if (seriesPart.startsWith("$mainPart ", ignoreCase = true)) {
+                mainPart
+            } else {
+                "$mainPart ($seriesPart)"
+            }
+        }
+
         title = title
             .replace(Regex("\\s*\\(978\\d{10}\\)\\s*$"), "")
             .replace(Regex("\\s+"), " ")
@@ -93,20 +140,26 @@ object MetadataNormalizer {
     fun normalizeAuthor(raw: String): String? {
         var s = raw
             .replace('_', '.')
-            // Remove bracketed duplicate like "Daniel Keyes [Keyes, Daniel]"
+            // Remove bracketed duplicate or credentials like "Daniel Keyes [Keyes, Daniel]" or "Tift [MA, LMFT], Bruce"
             .replace(Regex("\\s*\\[[^\\]]*\\]"), "")
             // Remove library catalog suffixes like "Samantha Harvey - undifferentiated, Samantha Harvey"
             .replace(Regex("\\s*-\\s*undifferentiated.*$", RegexOption.IGNORE_CASE), "")
-            // Remove parenthetical role tags like "(translation)" or "(synthetic)"
-            .replace(Regex("\\s*\\((?:translation|translator|synthetic|editor|ed\\.|illus\\.)\\)", RegexOption.IGNORE_CASE), "")
+            // Remove parenthetical role tags like "(Author)", "(Foreword)", "(translation)", "(synthetic)"
+            .replace(
+                Regex("\\s*\\((?:author|foreword|translation|translator|synthetic|editor|ed\\.|illus\\.)\\)", RegexOption.IGNORE_CASE),
+                ""
+            )
             .replace(Regex("^TBD,\\s*", RegexOption.IGNORE_CASE), "")
             .trim()
-            .trimEnd(';', ',')
+            .trimEnd(';', ',', '.')
 
         // Keep primary author when semicolon separates translators/contributors
         if (s.contains(';')) {
-            s = s.substringBefore(';').trim()
+            s = s.substringBefore(';').trim().trimEnd(',', ';')
         }
+
+        // Check canonical map early for exact weird strings like "old man's war (v5.0)"
+        CANONICAL_AUTHORS[s.lowercase()]?.let { return it }
 
         // Deduplicate repeated comma name like "Erich Fromm, Erich Fromm"
         if (s.count { it == ',' } == 1) {
@@ -116,20 +169,22 @@ object MetadataNormalizer {
             }
         }
 
-        // Flip "Last, First" -> "First Last" when there is a single comma and no "&" / "and"
+        // Handle two full co-authors separated by comma ("Ian Theasby,Henry Firth") vs "Last, First"
         if (s.count { it == ',' } == 1 && !s.contains('&') && !s.contains(" and ", ignoreCase = true)) {
             val parts = s.split(',').map { it.trim() }
             if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
                 val secondLower = parts[1].lowercase()
-                val secondWordCount = parts[1].split(Regex("\\s+")).size
-                val firstWordCount = parts[0].split(Regex("\\s+")).size
-                val hasInitial = parts[1].split(Regex("\\s+")).any { it.trimEnd('.').length == 1 }
+                val secondWords = parts[1].split(Regex("\\s+"))
+                val firstWords = parts[0].split(Regex("\\s+"))
+                val hasInitial = secondWords.any { it.trimEnd('.').length == 1 }
                 val hasSurnameParticle = parts[0].lowercase().let { p ->
                     p.startsWith("le ") || p.startsWith("de ") || p.startsWith("van ") || p.startsWith("von ")
                 }
-                if (firstWordCount <= 2 && secondWordCount <= 2 && !secondLower.contains("ph.d") &&
-                    (!(firstWordCount == 2 && secondWordCount == 2) || hasInitial || hasSurnameParticle)
-                ) {
+
+                if (firstWords.size == 2 && secondWords.size == 2 && !hasInitial && !hasSurnameParticle) {
+                    // Two co-authors ("Ian Theasby, Henry Firth")
+                    s = "${parts[0]} & ${parts[1]}"
+                } else if (firstWords.size <= 2 && secondWords.size <= 2 && !secondLower.contains("ph.d")) {
                     s = "${parts[1]} ${parts[0]}"
                 }
             }
@@ -138,15 +193,16 @@ object MetadataNormalizer {
         s = s.replace(Regex("\\s+"), " ").trim()
         if (s.isBlank() || s.equals("unknown", ignoreCase = true)) return null
 
-        // Convert ALL CAPS author ("MILAN KUNDERA", "ARTHUR C. CLARKE") to Title Case
-        if (s.length > 3 && s == s.uppercase() && s.any { it.isLetter() }) {
+        // Convert ALL CAPS ("MILAN KUNDERA") or all lowercase ("james Rigney") words cleanly
+        if ((s.length > 3 && s == s.uppercase() && s.any { it.isLetter() }) || s == s.lowercase()) {
             s = s.lowercase().split(' ').joinToString(" ") { word ->
                 word.replaceFirstChar { c -> c.uppercase() }
             }
+        } else if (s.first().isLowerCase()) {
+            s = s.replaceFirstChar { c -> c.uppercase() }
         }
 
-        val canonical = CANONICAL_AUTHORS[s.lowercase()]
-        return canonical ?: s
+        return CANONICAL_AUTHORS[s.lowercase()] ?: s
     }
 
     private fun looksLikePersonCommaName(s: String): Boolean =

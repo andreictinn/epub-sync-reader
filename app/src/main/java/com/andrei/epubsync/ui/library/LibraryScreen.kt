@@ -1,10 +1,16 @@
 package com.andrei.epubsync.ui.library
 
+import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
@@ -32,10 +39,12 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -46,6 +55,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
@@ -54,15 +64,34 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.scanner.EpubCoverCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+
+private fun launchAllFilesAccessSettings(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val perAppIntent = Intent(
+            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        runCatching { context.startActivity(perAppIntent) }.onFailure {
+            val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(fallback) }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,7 +105,19 @@ fun LibraryScreen(
     onSyncClick: () -> Unit,
     viewModel: LibraryViewModel
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshPermissionStateAndMaybeScan()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val folderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -122,16 +163,18 @@ fun LibraryScreen(
                             }
                         )
                     }
-                    if (state.folderUriString != null) {
+                    if (state.hasAllFilesAccess || state.folderUriString != null) {
                         IconButton(
-                            onClick = { viewModel.rescanFolder() },
+                            onClick = { viewModel.rescanLibrary() },
                             enabled = !state.isScanning
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Rescan Folder")
+                            Icon(Icons.Default.Refresh, contentDescription = "Scan Device for EPUBs")
                         }
                     }
-                    IconButton(onClick = { folderPicker.launch(null) }) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = "Choose EPUB Folder")
+                    if (!state.hasAllFilesAccess) {
+                        IconButton(onClick = { folderPicker.launch(null) }) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = "Choose EPUB Folder")
+                        }
                     }
                     IconButton(onClick = onOpenInsights) {
                         Icon(Icons.Default.BarChart, contentDescription = "Reading Analytics")
@@ -154,12 +197,58 @@ fun LibraryScreen(
                 Spacer(Modifier.height(8.dp))
             }
 
+            if (!state.hasAllFilesAccess) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Whole-Device Auto-Scan",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Automatically pull & consolidate EPUBs from Downloads, WhatsApp & SD card into /Books.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = { launchAllFilesAccessSettings(context) }) {
+                            Text("Enable")
+                        }
+                    }
+                }
+            }
+
             state.lastScanSummary?.let { summary ->
+                val detail = buildString {
+                    append("Scan: ${summary.indexedCount} new, ${summary.skippedUnchangedCount} cached")
+                    if (summary.consolidatedMovedCount > 0) {
+                        append(", ${summary.consolidatedMovedCount} moved to /Books")
+                    }
+                    if (summary.prunedDuplicatesCount > 0) {
+                        append(", ${summary.prunedDuplicatesCount} dupes cleaned")
+                    }
+                    append(" (${summary.elapsedMs} ms)")
+                }
                 Text(
-                    text = "Last scan: ${summary.indexedCount} indexed, ${summary.skippedUnchangedCount} cached (${summary.elapsedMs} ms)",
+                    text = detail,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 8.dp)
+                    modifier = Modifier.padding(bottom = 6.dp)
                 )
             }
 
@@ -172,7 +261,44 @@ fun LibraryScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
+
+            // Filter & Sort Chip Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ShelfFilter.entries.forEach { filter ->
+                    val count = when (filter) {
+                        ShelfFilter.ALL -> state.counts.all
+                        ShelfFilter.READING -> state.counts.reading
+                        ShelfFilter.UNREAD -> state.counts.unread
+                        ShelfFilter.FINISHED -> state.counts.finished
+                    }
+                    FilterChip(
+                        selected = state.activeFilter == filter,
+                        onClick = { viewModel.onFilterSelected(filter) },
+                        label = { Text("${filter.label} ($count)") }
+                    )
+                }
+
+                Spacer(Modifier.width(6.dp))
+
+                val nextSort = when (state.activeSort) {
+                    ShelfSort.RECENT -> ShelfSort.TITLE
+                    ShelfSort.TITLE -> ShelfSort.AUTHOR
+                    ShelfSort.AUTHOR -> ShelfSort.RECENT
+                }
+                AssistChip(
+                    onClick = { viewModel.onSortSelected(nextSort) },
+                    label = { Text("Sort: ${state.activeSort.label}") }
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
 
             if (state.items.isEmpty()) {
                 Box(
@@ -184,18 +310,18 @@ fun LibraryScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
-                            text = if (state.folderUriString == null) {
-                                "Select your local EPUB folder (phone storage or microSD) to index your shelf."
-                            } else {
-                                "No matching EPUB books found."
+                            text = when {
+                                state.counts.all > 0 -> "No books match the current filter or search."
+                                !state.hasAllFilesAccess -> "Enable Whole-Device Auto-Scan above (or pick a folder) to index your EPUBs."
+                                else -> "No EPUB files found on this device yet."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Button(onClick = { folderPicker.launch(null) }) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Select EPUB Folder")
+                        if (state.counts.all == 0 && !state.hasAllFilesAccess) {
+                            Button(onClick = { launchAllFilesAccessSettings(context) }) {
+                                Text("Enable Whole-Device Scan")
+                            }
                         }
                     }
                 }

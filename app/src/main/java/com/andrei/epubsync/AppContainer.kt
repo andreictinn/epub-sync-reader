@@ -40,9 +40,12 @@ class AppContainer(context: Context) {
         "epub_sync.db"
     ).build()
 
+    val syncPrefsStore = SyncPrefsStore(appContext)
+
     val libraryScanner = LibraryScanner(
         context = appContext,
-        libraryDao = database.libraryDao()
+        libraryDao = database.libraryDao(),
+        getTombstoneHashes = { syncPrefsStore.getTombstoneBookHashes() }
     )
 
     val positionRepository = ReaderPositionRepository(
@@ -56,8 +59,6 @@ class AppContainer(context: Context) {
         deviceId = deviceId,
         deviceLabel = deviceLabel
     )
-
-    val syncPrefsStore = SyncPrefsStore(appContext)
 
     val syncEngine = SyncEngine(
         libraryDao = database.libraryDao(),
