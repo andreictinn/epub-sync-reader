@@ -45,7 +45,8 @@ class AppContainer(context: Context) {
     val libraryScanner = LibraryScanner(
         context = appContext,
         libraryDao = database.libraryDao(),
-        getTombstoneHashes = { syncPrefsStore.getTombstoneBookHashes() }
+        getTombstoneHashes = { syncPrefsStore.getTombstoneBookHashes() },
+        addTombstoneHashes = { syncPrefsStore.addTombstoneBookHashes(it) }
     )
 
     val positionRepository = ReaderPositionRepository(

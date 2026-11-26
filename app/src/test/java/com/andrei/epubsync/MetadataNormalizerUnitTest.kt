@@ -89,4 +89,22 @@ class MetadataNormalizerUnitTest {
         assertEquals("Orbital", harvey.title)
         assertEquals("Samantha Harvey", harvey.author)
     }
+
+    @Test
+    fun `computeTitleDedupeKey matches alternate editions without colliding distinct series books`() {
+        val orwellA = MetadataNormalizer.computeTitleDedupeKey("1984", "George Orwell")
+        val orwellB = MetadataNormalizer.computeTitleDedupeKey("Nineteen Eighty-Four", "George Orwell")
+        assertEquals(orwellA, orwellB)
+
+        val demA = MetadataNormalizer.computeTitleDedupeKey("How Democracies Die", "Steven Levitsky")
+        val demB = MetadataNormalizer.computeTitleDedupeKey(
+            "How Democracies Die: What History Reveals About Our Future",
+            "Steven Levitsky and Daniel Ziblatt"
+        )
+        assertEquals(demA, demB)
+
+        val genghis1 = MetadataNormalizer.computeTitleDedupeKey("Genghis: Empire of Silver", "Conn Iggulden")
+        val genghis3 = MetadataNormalizer.computeTitleDedupeKey("Genghis: Bones of the Hills", "Conn Iggulden")
+        org.junit.Assert.assertNotEquals(genghis1, genghis3)
+    }
 }

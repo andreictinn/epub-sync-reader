@@ -15,11 +15,18 @@ data class SyncConfigState(
         get() = gistId.isNotBlank() && githubToken.isNotBlank()
 }
 
-class SyncPrefsStore(context: Context) {
+interface SyncStateStore {
+    val state: StateFlow<SyncConfigState>
+    fun recordSyncOutcome(summary: String, syncedAtEpochMs: Long? = null)
+    fun getTombstoneBookHashes(): Set<String>
+    fun addTombstoneBookHashes(hashes: Collection<String>)
+}
+
+class SyncPrefsStore(context: Context) : SyncStateStore {
     private val prefs = context.getSharedPreferences("epub_sync_prefs", Context.MODE_PRIVATE)
 
     private val _state = MutableStateFlow(loadFromDisk())
-    val state: StateFlow<SyncConfigState> = _state.asStateFlow()
+    override val state: StateFlow<SyncConfigState> = _state.asStateFlow()
 
     private fun loadFromDisk(): SyncConfigState {
         val gistId = prefs.getString("gist_id", "") ?: ""
@@ -60,7 +67,7 @@ class SyncPrefsStore(context: Context) {
         )
     }
 
-    fun recordSyncOutcome(summary: String, syncedAtEpochMs: Long? = null) {
+    override fun recordSyncOutcome(summary: String, syncedAtEpochMs: Long?) {
         val editor = prefs.edit().putString("last_sync_summary", summary)
         if (syncedAtEpochMs != null) {
             editor.putLong("last_sync_ms", syncedAtEpochMs)
@@ -72,10 +79,10 @@ class SyncPrefsStore(context: Context) {
         )
     }
 
-    fun getTombstoneBookHashes(): Set<String> =
+    override fun getTombstoneBookHashes(): Set<String> =
         prefs.getStringSet("deleted_book_hashes", emptySet())?.toSet().orEmpty()
 
-    fun addTombstoneBookHashes(hashes: Collection<String>) {
+    override fun addTombstoneBookHashes(hashes: Collection<String>) {
         if (hashes.isEmpty()) return
         val updated = getTombstoneBookHashes().toMutableSet().apply { addAll(hashes) }
         prefs.edit().putStringSet("deleted_book_hashes", updated).apply()

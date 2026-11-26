@@ -16,7 +16,7 @@
 
     <application
         android:name=".EpubSyncApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:label="EPUB Sync Reader"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">

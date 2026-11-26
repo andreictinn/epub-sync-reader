@@ -25,11 +25,14 @@ data class ScanSummary(
 class LibraryScanner(
     private val context: Context,
     private val libraryDao: LibraryDao,
-    private val getTombstoneHashes: () -> Set<String> = { emptySet() }
+    private val getTombstoneHashes: () -> Set<String> = { emptySet() },
+    private val addTombstoneHashes: (Collection<String>) -> Unit = {}
 ) {
     private val tag = "LibraryScanner"
 
     companion object {
+        private const val TRASH_RETENTION_MS = 30L * 24L * 3_600_000L
+
         private val SKIPPED_DIR_NAMES = setOf(
             "dcim", "pictures", "movies", "music", "alarms",
             "ringtones", "notifications", "podcasts", "audiobooks",
@@ -51,10 +54,17 @@ class LibraryScanner(
         val lastModifiedMs: Long
     )
 
+    private data class ActiveIndexedBook(
+        val bookHash: String,
+        val file: File,
+        val hasProgressOrFinished: Boolean,
+        val sizeBytes: Long
+    )
+
     /**
-     * Scans all shared storage volumes (internal + external microSD), automatically moves
-     * stray EPUBs (from /Download, /Documents, WhatsApp media, etc.) into the canonical
-     * /Books folder while deduplicating by SHA-256, and indexes everything cleanly.
+     * Scans all shared storage volumes (internal + external microSD), moves stray EPUBs into
+     * /Books, moves exact or alternate-edition duplicates safely into /Books/.trash (30-day
+     * retention, never hard-deleting immediately), and tombstones duplicate hashes across sync.
      */
     suspend fun scanWholeDeviceAndConsolidate(): ScanSummary = withContext(Dispatchers.IO) {
         val startMs = System.currentTimeMillis()
@@ -63,26 +73,52 @@ class LibraryScanner(
             return@withContext ScanSummary(0, 0, 0, 0, 0, System.currentTimeMillis() - startMs)
         }
 
-        val tombstones = getTombstoneHashes()
-        val roots = discoverStorageRoots()
         val primaryRoot = Environment.getExternalStorageDirectory()
         val canonicalBooksDir = resolveCanonicalBooksDir(primaryRoot)
+        val trashDir = File(canonicalBooksDir, ".trash").apply { mkdirs() }
+        purgeExpiredTrash(trashDir)
+
+        val tombstones = getTombstoneHashes().toMutableSet()
+        val newlyTombstoned = LinkedHashSet<String>()
+        val roots = discoverStorageRoots()
+
+        val positionsByHash = libraryDao.getAllPositions().associateBy { it.bookHash }
+        val existingBooksByHash = libraryDao.getAllBooks().associateBy { it.bookHash }.toMutableMap()
 
         val rawFound = mutableListOf<File>()
         for (root in roots) {
             walkForEpubs(root = root, current = root, sink = rawFound, depth = 0, maxDepth = 9)
         }
 
-        // Partition into files already inside a /Books (or /books) folder vs stray files elsewhere
         val (inBooksDirs, strayFiles) = rawFound.partition { isInsideAnyBooksFolder(it) }
 
         var indexed = 0
         var skipped = 0
         var consolidated = 0
-        var prunedDups = 0
+        var movedToTrash = 0
         var failed = 0
 
         val activeHashes = HashSet<String>()
+        val activeByTitleKey = HashMap<String, ActiveIndexedBook>()
+
+        fun hasEngagement(hash: String): Boolean {
+            val b = existingBooksByHash[hash]
+            val p = positionsByHash[hash]
+            return (b?.isFinished == true) || ((p?.progression ?: 0.0) > 0.005)
+        }
+
+        suspend fun trashLoserEdition(loserHash: String, loserFile: File, addTombstone: Boolean) {
+            if (moveFileToTrash(loserFile, trashDir, loserHash)) {
+                movedToTrash++
+            }
+            activeHashes.remove(loserHash)
+            existingBooksByHash.remove(loserHash)
+            libraryDao.deleteBooksByHashes(listOf(loserHash))
+            if (addTombstone) {
+                tombstones.add(loserHash)
+                newlyTombstoned.add(loserHash)
+            }
+        }
 
         suspend fun indexSingleFile(file: File): String? {
             val fileUri = Uri.fromFile(file)
@@ -91,106 +127,149 @@ class LibraryScanner(
             val lastMod = file.lastModified()
 
             val cached = libraryDao.getCachedFingerprint(uriStr)
+            val hash: String
+            val title: String
+            val author: String?
+
             if (cached != null &&
                 cached.fileSizeBytes == size &&
-                cached.lastModifiedEpochMs == lastMod
+                cached.lastModifiedEpochMs == lastMod &&
+                existingBooksByHash[cached.bookHash] != null &&
+                EpubCoverCache.hasValidCachedEntry(existingBooksByHash[cached.bookHash]?.coverCachePath)
             ) {
-                if (cached.bookHash in tombstones) {
-                    runCatching { file.delete() }
-                    prunedDups++
+                hash = cached.bookHash
+                if (hash in tombstones || hash in activeHashes) {
+                    if (moveFileToTrash(file, trashDir, hash)) movedToTrash++
                     return null
                 }
-                val existing = libraryDao.getBookByHash(cached.bookHash)
-                if (existing != null && EpubCoverCache.hasValidCachedEntry(existing.coverCachePath)) {
-                    if (existing.localUri != uriStr) {
-                        libraryDao.upsertBook(existing.copy(localUri = uriStr))
+                val existing = existingBooksByHash[hash]!!
+                title = existing.title
+                author = existing.author
+                if (existing.localUri != uriStr) {
+                    val updated = existing.copy(localUri = uriStr)
+                    libraryDao.upsertBook(updated)
+                    existingBooksByHash[hash] = updated
+                }
+                skipped++
+            } else {
+                hash = EpubHasher.sha256File(file)
+                if (hash in tombstones || hash in activeHashes) {
+                    if (moveFileToTrash(file, trashDir, hash)) movedToTrash++
+                    return null
+                }
+                val meta = EpubMetadataExtractor.extractFromFile(file)
+                title = meta.title
+                author = meta.author
+                val existing = existingBooksByHash[hash]
+                val coverPath = if (EpubCoverCache.hasValidCachedEntry(existing?.coverCachePath)) {
+                    existing?.coverCachePath
+                } else {
+                    EpubCoverCache.extractAndCacheCover(context, hash, fileUri)
+                }
+                val now = System.currentTimeMillis()
+                val entity = if (existing != null) {
+                    existing.copy(
+                        title = title,
+                        author = author ?: existing.author,
+                        localUri = uriStr,
+                        coverCachePath = coverPath,
+                        fileSizeBytes = size
+                    )
+                } else {
+                    BookEntity(
+                        bookHash = hash,
+                        title = title,
+                        author = author,
+                        localUri = uriStr,
+                        coverCachePath = coverPath,
+                        fileSizeBytes = size,
+                        addedAtEpochMs = now,
+                        updatedAtEpochMs = now,
+                        needsSync = true
+                    )
+                }
+                libraryDao.upsertBook(entity)
+                existingBooksByHash[hash] = entity
+                libraryDao.upsertCachedFingerprint(
+                    FileFingerprintCacheEntity(
+                        uriString = uriStr,
+                        fileSizeBytes = size,
+                        lastModifiedEpochMs = lastMod,
+                        bookHash = hash
+                    )
+                )
+                indexed++
+            }
+
+            // One-edition-per-title automatic deduplication (prefers bookmarked/finished edition, then larger file)
+            val titleKey = MetadataNormalizer.computeTitleDedupeKey(title, author)
+            val candidate = ActiveIndexedBook(
+                bookHash = hash,
+                file = file,
+                hasProgressOrFinished = hasEngagement(hash),
+                sizeBytes = size
+            )
+
+            if (titleKey != null) {
+                val incumbent = activeByTitleKey[titleKey]
+                if (incumbent != null && incumbent.bookHash != hash) {
+                    val candidateWins = when {
+                        candidate.hasProgressOrFinished && !incumbent.hasProgressOrFinished -> true
+                        !candidate.hasProgressOrFinished && incumbent.hasProgressOrFinished -> false
+                        else -> candidate.sizeBytes > incumbent.sizeBytes
                     }
-                    skipped++
-                    return cached.bookHash
+                    if (candidateWins) {
+                        trashLoserEdition(
+                            loserHash = incumbent.bookHash,
+                            loserFile = incumbent.file,
+                            addTombstone = !incumbent.hasProgressOrFinished
+                        )
+                        activeByTitleKey[titleKey] = candidate
+                        activeHashes.add(hash)
+                        return hash
+                    } else {
+                        trashLoserEdition(
+                            loserHash = hash,
+                            loserFile = file,
+                            addTombstone = !candidate.hasProgressOrFinished
+                        )
+                        return null
+                    }
+                } else {
+                    activeByTitleKey[titleKey] = candidate
                 }
             }
 
-            val hash = EpubHasher.sha256File(file)
-            if (hash in tombstones || hash in activeHashes) {
-                // Exact duplicate file inside /Books or tombstoned duplicate edition -> prune cleanly
-                runCatching { file.delete() }
-                prunedDups++
-                return null
-            }
-
-            val meta = EpubMetadataExtractor.extractFromFile(file)
-            val existing = libraryDao.getBookByHash(hash)
-            val coverPath = if (EpubCoverCache.hasValidCachedEntry(existing?.coverCachePath)) {
-                existing?.coverCachePath
-            } else {
-                EpubCoverCache.extractAndCacheCover(context, hash, fileUri)
-            }
-            val now = System.currentTimeMillis()
-
-            val entity = if (existing != null) {
-                existing.copy(
-                    title = meta.title,
-                    author = meta.author ?: existing.author,
-                    localUri = uriStr,
-                    coverCachePath = coverPath,
-                    fileSizeBytes = size
-                )
-            } else {
-                BookEntity(
-                    bookHash = hash,
-                    title = meta.title,
-                    author = meta.author,
-                    localUri = uriStr,
-                    coverCachePath = coverPath,
-                    fileSizeBytes = size,
-                    addedAtEpochMs = now,
-                    updatedAtEpochMs = now,
-                    needsSync = true
-                )
-            }
-
-            libraryDao.upsertBook(entity)
-            libraryDao.upsertCachedFingerprint(
-                FileFingerprintCacheEntity(
-                    uriString = uriStr,
-                    fileSizeBytes = size,
-                    lastModifiedEpochMs = lastMod,
-                    bookHash = hash
-                )
-            )
-            indexed++
+            activeHashes.add(hash)
             return hash
         }
 
         // 1. Index canonical /Books folders first
         for (file in inBooksDirs) {
             try {
-                val h = indexSingleFile(file)
-                if (h != null) activeHashes.add(h)
+                indexSingleFile(file)
             } catch (e: Exception) {
                 failed++
                 DiagnosticsLogger.log("WARN", tag, "Failed indexing '${file.name}': ${e.message}")
             }
         }
 
-        // 2. Process stray EPUBs (/Download, /Documents, WhatsApp media, etc.) -> deduplicate & move into /Books
+        // 2. Process stray EPUBs (/Download, /Documents, WhatsApp media) -> deduplicate & move into /Books
         for (stray in strayFiles) {
             try {
                 val hash = EpubHasher.sha256File(stray)
                 if (hash in tombstones || hash in activeHashes) {
-                    if (runCatching { stray.delete() }.getOrDefault(false)) {
-                        prunedDups++
+                    if (moveFileToTrash(stray, trashDir, hash)) {
+                        movedToTrash++
                     }
                     continue
                 }
 
                 val movedFile = moveFileSafelyIntoBooks(stray, canonicalBooksDir, hash)
-                val indexedHash = indexSingleFile(movedFile)
-                if (indexedHash != null) {
-                    activeHashes.add(indexedHash)
-                    if (movedFile.absolutePath != stray.absolutePath) {
-                        consolidated++
-                    }
+                val wasMoved = movedFile.absolutePath != stray.absolutePath
+                val keptHash = indexSingleFile(movedFile)
+                if (keptHash != null && wasMoved) {
+                    consolidated++
                 }
             } catch (e: Exception) {
                 failed++
@@ -198,20 +277,49 @@ class LibraryScanner(
             }
         }
 
+        if (newlyTombstoned.isNotEmpty()) {
+            addTombstoneHashes(newlyTombstoned)
+        }
+
         val elapsed = System.currentTimeMillis() - startMs
         DiagnosticsLogger.log(
             "INFO",
             tag,
-            "Whole-device scan in ${elapsed}ms: indexed=$indexed, cached=$skipped, consolidated=$consolidated, prunedDups=$prunedDups"
+            "Whole-device scan in ${elapsed}ms: indexed=$indexed, cached=$skipped, consolidated=$consolidated, trashedDups=$movedToTrash"
         )
         ScanSummary(
             indexedCount = indexed,
             skippedUnchangedCount = skipped,
             consolidatedMovedCount = consolidated,
-            prunedDuplicatesCount = prunedDups,
+            prunedDuplicatesCount = movedToTrash,
             failedCount = failed,
             elapsedMs = elapsed
         )
+    }
+
+    private fun purgeExpiredTrash(trashDir: File) {
+        val cutoff = System.currentTimeMillis() - TRASH_RETENTION_MS
+        trashDir.listFiles()?.forEach { f ->
+            if (f.isFile && f.lastModified() in 1 until cutoff) {
+                runCatching { f.delete() }
+            }
+        }
+    }
+
+    private fun moveFileToTrash(source: File, trashDir: File, hash: String): Boolean {
+        if (!source.exists()) return false
+        trashDir.mkdirs()
+        val stem = source.nameWithoutExtension.take(120)
+        val dest = File(trashDir, "${stem}_${hash.take(8)}.epub")
+        if (source.renameTo(dest)) {
+            dest.setLastModified(System.currentTimeMillis())
+            return true
+        }
+        return runCatching {
+            source.copyTo(dest, overwrite = true)
+            dest.setLastModified(System.currentTimeMillis())
+            source.delete()
+        }.getOrDefault(false)
     }
 
     private fun discoverStorageRoots(): List<File> {
@@ -222,7 +330,6 @@ class LibraryScanner(
                 roots.add(primary.canonicalPath)
             }
         }
-        // Discover removable microSD volumes (e.g. /storage/1BD1-1821 on Fire Max 11)
         runCatching {
             for (appDir in context.getExternalFilesDirs(null)) {
                 if (appDir == null) continue
@@ -266,7 +373,6 @@ class LibraryScanner(
         if (source.renameTo(dest)) {
             return dest
         }
-        // Fallback across storage mount boundaries (e.g. microSD Download -> internal /Books)
         return runCatching {
             source.copyTo(dest, overwrite = true)
             source.delete()
@@ -289,7 +395,6 @@ class LibraryScanner(
             if (child.isDirectory) {
                 val lower = name.lowercase()
                 if (lower in SKIPPED_DIR_NAMES) continue
-                // Skip /Android/data and /Android/obb, but ALLOW /Android/media (WhatsApp Documents!)
                 if (current.name.equals("Android", ignoreCase = true) &&
                     (lower == "data" || lower == "obb")
                 ) {

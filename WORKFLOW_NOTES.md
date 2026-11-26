@@ -47,6 +47,13 @@
    - *Unit Test Save:* JUnit caught a greedy case-insensitive regex eating book titles in 2 milliseconds before deploying to any device.
 13. **Leveraging Sideloaded App Privileges (`MANAGE_EXTERNAL_STORAGE` Whole-Device Auto-Consolidation):**
    - Public Play Store apps are forced into clunky per-folder SAF pickers that block `/Download` and WhatsApp media. Because this is a private sideloaded app, `MANAGE_EXTERNAL_STORAGE` unlocks 10x faster direct `java.io.File` scanning across internal + microSD storage and auto-consolidates stray `.epub` downloads straight into `/Books` while pruning duplicates.
+14. **Mixed App Versions + Whole-File Sync Can Silently Erase Data (found in post-release review):**
+   - *Observation:* Tombstones written to the Gist (6 pruned duplicate hashes) were gone a few hours later (`deletedBookHashes` = 0), and the 6 duplicates reappeared. Likely cause (unverified): an older build still installed on one device pushed a bundle without the new field. Whole-file last-write-wins sync has no protection against stale clients.
+   - *Rule:* Any sync-format change needs a `schemaVersion` gate (older clients refuse to push over a newer schema) and all devices upgraded together before the next sync.
+15. **"Deduplicated" Must Mean the Same Thing in Every Tool:**
+   - *Observation:* My USB clean-up de-duplicated by exact hash *and* title match, but the in-app scanner only knows exact SHA-256. The whole-device scanner then re-indexed edition duplicates (and some genuinely new books from folders my script never searched), so Gist (319) no longer matches the laptop master (299).
+   - *Rule:* Define the dedupe rule once, implement it in one place, and re-run an inventory diff after any change to a scanner.
+16. **Test Coverage Claims Need Checking Against the Tests:** `SyncMergeUnitTest` never calls `SyncEngine.syncNow`, so the most critical merge logic had no real test even though earlier summaries called sync "unit-tested". Add a real engine test (fake DAO + in-memory adapter) before relying on sync for more data.
 
 ---
 

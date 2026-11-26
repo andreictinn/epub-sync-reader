@@ -137,6 +137,43 @@ object MetadataNormalizer {
         )
     }
 
+    /**
+     * Produces a canonical `(coreTitle::primaryAuthor)` key to identify alternate EPUB editions
+     * of the same book while keeping distinct series volumes (e.g. "Genghis: Bones of the Hills"
+     * vs "Genghis: Empire of Silver") separate.
+     */
+    fun computeTitleDedupeKey(normalizedTitle: String, normalizedAuthor: String?): String? {
+        var t = normalizedTitle.trim()
+        t = t.replace(
+            Regex(
+                ":\\s*(?:a\\s+novel.*|a\\s+litrpg.*|a\\s+mistborn.*|a\\s+cosmere.*|" +
+                    "the\\s+restored.*|the\\s+new\\s+complete.*|book\\s+\\w+.*|" +
+                    "the\\s+broken\\s+earth.*|dungeon\\s+crawler\\s+carl.*|" +
+                    "what\\s+history\\s+reveals.*|the\\s+gospel\\s+according.*|" +
+                    "an?\\s+italian.*|from\\s+the\\s+memoirs.*)$",
+                RegexOption.IGNORE_CASE
+            ),
+            ""
+        )
+        t = t.replace(Regex("\\([^)]*\\)"), "")
+            .replace(Regex("\\[[^\\]]*]"), "")
+            .trim()
+
+        var core = t.lowercase().replace(Regex("[^a-z0-9]"), "")
+        if (core == "1984") core = "nineteeneightyfour"
+        if (core.length < 4) return null
+
+        val primaryAuthor = normalizedAuthor
+            ?.split(Regex("(?i)&|\\band\\b|;|,"))
+            ?.firstOrNull()
+            ?.trim()
+            ?.lowercase()
+            ?.replace(Regex("[^a-z]"), "")
+            .orEmpty()
+
+        return "$core::$primaryAuthor"
+    }
+
     fun normalizeAuthor(raw: String): String? {
         var s = raw
             .replace('_', '.')

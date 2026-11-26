@@ -20,7 +20,7 @@ import kotlin.math.abs
 class SyncEngine(
     private val libraryDao: LibraryDao,
     private val adapter: SyncAdapter,
-    private val prefsStore: SyncPrefsStore,
+    private val prefsStore: SyncStateStore,
     private val localDeviceId: String,
     private val localDeviceLabel: String
 ) {
@@ -58,12 +58,24 @@ class SyncEngine(
             }
 
             val remoteBundle = remoteRes.getOrNull()
+
+            // Schema version guard: never let an older client clobber fields written by a newer schema
+            if (remoteBundle != null && remoteBundle.schemaVersion > SyncBundlePayload.CURRENT_SCHEMA_VERSION) {
+                val warn = "Update app: remote sync schema v${remoteBundle.schemaVersion} > local v${SyncBundlePayload.CURRENT_SCHEMA_VERSION}"
+                DiagnosticsLogger.log("WARN", tag, warn)
+                prefsStore.recordSyncOutcome(warn)
+                return@withLock SyncResult.Error(warn)
+            }
+
             val now = System.currentTimeMillis()
 
             // 0. Union deleted-book tombstones so pruned duplicates never resurrect across devices
             val localTombstones = prefsStore.getTombstoneBookHashes()
             val remoteTombstones = remoteBundle?.deletedBookHashes.orEmpty().toSet()
-            val allTombstones = localTombstones + remoteTombstones
+            val allTombstones = LinkedHashSet<String>().apply {
+                addAll(localTombstones)
+                addAll(remoteTombstones)
+            }
             if (remoteTombstones.isNotEmpty()) {
                 prefsStore.addTombstoneBookHashes(remoteTombstones)
             }
@@ -189,11 +201,13 @@ class SyncEngine(
             val remoteBookCount = remoteBundle?.books?.size ?: 0
             val remotePosCount = remoteBundle?.positions?.size ?: 0
             val remoteSessCount = remoteBundle?.sessions?.size ?: 0
+            val remoteSchemaOlder = (remoteBundle?.schemaVersion ?: 0) < SyncBundlePayload.CURRENT_SCHEMA_VERSION
             val remoteHadTombstonedActive = remoteBundle?.books.orEmpty().any { it.bookHash in allTombstones } ||
                 (allTombstones.size > remoteTombstones.size)
 
             val shouldPush = forcePushEvenIfClean ||
                 remoteBundle == null ||
+                remoteSchemaOlder ||
                 hasLocalDirty ||
                 remoteHadTombstonedActive ||
                 allBooks.size > remoteBookCount ||
@@ -202,12 +216,17 @@ class SyncEngine(
 
             var pushed = false
             if (shouldPush) {
+                // Re-read latest tombstones from prefsStore right before encoding in case scanner added any concurrently
+                allTombstones.addAll(prefsStore.getTombstoneBookHashes())
+                val filteredBooks = allBooks.filter { it.bookHash !in allTombstones }
+                val filteredPositions = allPositions.filter { it.bookHash !in allTombstones }
+
                 val mergedBundle = SyncBundlePayload(
-                    schemaVersion = 1,
+                    schemaVersion = SyncBundlePayload.CURRENT_SCHEMA_VERSION,
                     exportedAtEpochMs = now,
                     exportedByDeviceId = localDeviceId,
                     exportedByDeviceLabel = localDeviceLabel,
-                    books = allBooks
+                    books = filteredBooks
                         .sortedBy { it.title.lowercase() }
                         .map { b ->
                             BookSyncPayload(
@@ -223,7 +242,7 @@ class SyncEngine(
                                 updatedAtEpochMs = b.updatedAtEpochMs
                             )
                         },
-                    positions = allPositions
+                    positions = filteredPositions
                         .sortedByDescending { it.updatedAtEpochMs }
                         .map { p ->
                             ReadingPositionPayload(
@@ -262,10 +281,10 @@ class SyncEngine(
                 }
 
                 pushed = true
-                if (allBooks.isNotEmpty()) {
-                    libraryDao.markBooksSynced(allBooks.map { it.bookHash })
+                if (filteredBooks.isNotEmpty()) {
+                    libraryDao.markBooksSynced(filteredBooks.map { it.bookHash })
                 }
-                for (p in allPositions) {
+                for (p in filteredPositions) {
                     if (p.needsSync) {
                         libraryDao.upsertPosition(p.copy(needsSync = false, lastSyncedAtEpochMs = now))
                     }

@@ -12,25 +12,29 @@ import com.andrei.epubsync.data.model.SyncBundlePayload
 import com.andrei.epubsync.data.model.SyncResult
 import com.andrei.epubsync.sync.SyncAdapter
 import com.andrei.epubsync.sync.SyncConfigState
+import com.andrei.epubsync.sync.SyncEngine
+import com.andrei.epubsync.sync.SyncStateStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SyncMergeUnitTest {
 
     @Test
-    fun `remote newer position and cross-device sessions merge cleanly without losing local URI`() = runTest {
+    fun `syncNow merges newer remote position, finished status, and cross-device sessions while preserving localUri`() = runTest {
         val dao = FakeSyncDao()
-        // Pixel has a local book at 20% with localUri + 1 session
         dao.upsertBook(
             BookEntity(
                 bookHash = "stormlight-1",
                 title = "The Way of Kings",
                 author = "Brandon Sanderson",
-                localUri = "content://pixel/books/twok.epub",
+                localUri = "file:///storage/emulated/0/books/twok.epub",
                 coverCachePath = "/data/covers/stormlight-1.jpg",
                 isFinished = false,
                 addedAtEpochMs = 1_000L,
@@ -45,7 +49,7 @@ class SyncMergeUnitTest {
                 progression = 0.20,
                 updatedAtEpochMs = 2_000L,
                 sourceDeviceId = "pixel-11-pro",
-                sourceDeviceLabel = "Pixel 11 Pro",
+                sourceDeviceLabel = "Google Pixel 11 Pro",
                 needsSync = true
             )
         )
@@ -54,7 +58,7 @@ class SyncMergeUnitTest {
                 sessionId = "sess-pixel-1",
                 bookHash = "stormlight-1",
                 deviceId = "pixel-11-pro",
-                deviceLabel = "Pixel 11 Pro",
+                deviceLabel = "Google Pixel 11 Pro",
                 startedAtEpochMs = 1_500L,
                 endedAtEpochMs = 2_000L,
                 activeDurationMs = 300_000L,
@@ -64,11 +68,11 @@ class SyncMergeUnitTest {
             )
         )
 
-        // Fire Max 11 already pushed 48% and its own session to the Gist
         val remoteGistBundle = SyncBundlePayload(
+            schemaVersion = SyncBundlePayload.CURRENT_SCHEMA_VERSION,
             exportedAtEpochMs = 5_000L,
             exportedByDeviceId = "fire-max-11",
-            exportedByDeviceLabel = "Fire Max 11",
+            exportedByDeviceLabel = "Amazon Fire Max 11",
             books = listOf(
                 BookSyncPayload(
                     bookHash = "stormlight-1",
@@ -88,7 +92,7 @@ class SyncMergeUnitTest {
                     progression = 0.48,
                     updatedAtEpochMs = 5_000L,
                     sourceDeviceId = "fire-max-11",
-                    sourceDeviceLabel = "Fire Max 11"
+                    sourceDeviceLabel = "Amazon Fire Max 11"
                 )
             ),
             sessions = listOf(
@@ -96,7 +100,7 @@ class SyncMergeUnitTest {
                     sessionId = "sess-fire-1",
                     bookHash = "stormlight-1",
                     deviceId = "fire-max-11",
-                    deviceLabel = "Fire Max 11",
+                    deviceLabel = "Amazon Fire Max 11",
                     startedAtEpochMs = 4_000L,
                     endedAtEpochMs = 5_000L,
                     activeDurationMs = 600_000L,
@@ -106,22 +110,138 @@ class SyncMergeUnitTest {
             )
         )
 
-        val memAdapter = InMemoryGistAdapter(initial = remoteGistBundle)
-        // Verify adapter contract + position tie-break helper directly
-        val pulled = memAdapter.fetchRemoteBundle("gist-1", "tok-1").getOrNull()!!
-        assertEquals(0.48, pulled.positions.first().progression, 0.0001)
+        val adapter = InMemoryGistAdapter(initial = remoteGistBundle)
+        val stateStore = FakeSyncStateStore()
+        val engine = SyncEngine(
+            libraryDao = dao,
+            adapter = adapter,
+            prefsStore = stateStore,
+            localDeviceId = "pixel-11-pro",
+            localDeviceLabel = "Google Pixel 11 Pro"
+        )
 
-        // Simulate pull + merge + push via adapter
-        val localBook = dao.getBookByHash("stormlight-1")!!
-        assertEquals("content://pixel/books/twok.epub", localBook.localUri)
-        assertTrue(pulled.sessions.any { it.sessionId == "sess-fire-1" })
+        val result = engine.syncNow()
+        assertTrue(result is SyncResult.Success)
+
+        val mergedBook = dao.getBookByHash("stormlight-1")!!
+        assertEquals("file:///storage/emulated/0/books/twok.epub", mergedBook.localUri)
+        assertTrue(mergedBook.isFinished)
+        assertEquals(2026, mergedBook.finishedYear)
+
+        val mergedPos = dao.getPosition("stormlight-1")!!
+        assertEquals(0.48, mergedPos.progression, 0.0001)
+        assertEquals("Amazon Fire Max 11", mergedPos.sourceDeviceLabel)
+
+        val allSessions = dao.getAllSessions()
+        assertEquals(2, allSessions.size)
+        assertEquals(2, adapter.stored!!.sessions.size)
+    }
+
+    @Test
+    fun `syncNow propagates tombstones and deletes pruned duplicate books without resurrecting`() = runTest {
+        val dao = FakeSyncDao()
+        dao.upsertBook(
+            BookEntity(
+                bookHash = "dup-1984",
+                title = "1984",
+                author = "George Orwell",
+                addedAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_000L
+            )
+        )
+        dao.upsertBook(
+            BookEntity(
+                bookHash = "keep-1984",
+                title = "Nineteen Eighty-Four",
+                author = "George Orwell",
+                addedAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_000L
+            )
+        )
+
+        val remote = SyncBundlePayload(
+            schemaVersion = SyncBundlePayload.CURRENT_SCHEMA_VERSION,
+            exportedAtEpochMs = 2_000L,
+            exportedByDeviceId = "fire-max-11",
+            exportedByDeviceLabel = "Amazon Fire Max 11",
+            books = listOf(
+                BookSyncPayload(
+                    bookHash = "dup-1984",
+                    title = "1984",
+                    author = "George Orwell",
+                    addedAtEpochMs = 1_000L,
+                    updatedAtEpochMs = 1_000L
+                )
+            ),
+            deletedBookHashes = listOf("dup-1984")
+        )
+
+        val adapter = InMemoryGistAdapter(initial = remote)
+        val stateStore = FakeSyncStateStore()
+        val engine = SyncEngine(
+            libraryDao = dao,
+            adapter = adapter,
+            prefsStore = stateStore,
+            localDeviceId = "pixel-11-pro",
+            localDeviceLabel = "Google Pixel 11 Pro"
+        )
+
+        val res = engine.syncNow()
+        assertTrue(res is SyncResult.Success)
+        assertNull(dao.getBookByHash("dup-1984"))
+        assertTrue(stateStore.getTombstoneBookHashes().contains("dup-1984"))
+        assertFalse(adapter.stored!!.books.any { it.bookHash == "dup-1984" })
+        assertTrue(adapter.stored!!.deletedBookHashes.contains("dup-1984"))
+    }
+
+    @Test
+    fun `syncNow refuses to overwrite remote bundle from newer schemaVersion`() = runTest {
+        val dao = FakeSyncDao()
+        val futureRemote = SyncBundlePayload(
+            schemaVersion = 99,
+            exportedAtEpochMs = 10_000L,
+            exportedByDeviceId = "future-device",
+            exportedByDeviceLabel = "Future App",
+            deletedBookHashes = listOf("keep-this-tombstone")
+        )
+        val adapter = InMemoryGistAdapter(initial = futureRemote)
+        val engine = SyncEngine(
+            libraryDao = dao,
+            adapter = adapter,
+            prefsStore = FakeSyncStateStore(),
+            localDeviceId = "old-device",
+            localDeviceLabel = "Old App"
+        )
+
+        val res = engine.syncNow(forcePushEvenIfClean = true)
+        assertTrue(res is SyncResult.Error)
+        assertEquals(0, adapter.pushCount)
+        assertEquals(listOf("keep-this-tombstone"), adapter.stored!!.deletedBookHashes)
+    }
+
+    private class FakeSyncStateStore : SyncStateStore {
+        private val _state = MutableStateFlow(SyncConfigState(gistId = "g1", githubToken = "t1"))
+        override val state: StateFlow<SyncConfigState> = _state
+        private val tombstones = LinkedHashSet<String>()
+
+        override fun recordSyncOutcome(summary: String, syncedAtEpochMs: Long?) {
+            _state.value = _state.value.copy(
+                lastSyncEpochMs = syncedAtEpochMs ?: _state.value.lastSyncEpochMs,
+                lastSyncSummary = summary
+            )
+        }
+
+        override fun getTombstoneBookHashes(): Set<String> = tombstones.toSet()
+        override fun addTombstoneBookHashes(hashes: Collection<String>) { tombstones.addAll(hashes) }
     }
 
     private class InMemoryGistAdapter(initial: SyncBundlePayload?) : SyncAdapter {
         var stored: SyncBundlePayload? = initial
+        var pushCount: Int = 0
         override suspend fun fetchRemoteBundle(gistId: String, token: String) = Result.success(stored)
         override suspend fun pushRemoteBundle(gistId: String, token: String, bundle: SyncBundlePayload): Result<Unit> {
             stored = bundle
+            pushCount++
             return Result.success(Unit)
         }
     }
@@ -135,15 +255,13 @@ class SyncMergeUnitTest {
         override suspend fun getAllBooks(): List<BookEntity> = books.values.toList()
         override suspend fun getBookByHash(bookHash: String): BookEntity? = books[bookHash]
         override suspend fun upsertBook(book: BookEntity) { books[book.bookHash] = book }
-        override suspend fun deleteBooksByHashes(bookHashes: List<String>) {
-            bookHashes.forEach { books.remove(it) }
-        }
-        override suspend fun deletePositionsByHashes(bookHashes: List<String>) {
-            bookHashes.forEach { positions.remove(it) }
-        }
+        override suspend fun deleteBooksByHashes(bookHashes: List<String>) { bookHashes.forEach { books.remove(it) } }
+        override suspend fun deletePositionsByHashes(bookHashes: List<String>) { bookHashes.forEach { positions.remove(it) } }
         override suspend fun getPendingSyncBooks(): List<BookEntity> = books.values.filter { it.needsSync }
         override suspend fun updateCoverCachePath(bookHash: String, coverCachePath: String) {}
-        override suspend fun markBooksSynced(bookHashes: List<String>) {}
+        override suspend fun markBooksSynced(bookHashes: List<String>) {
+            bookHashes.forEach { h -> books[h]?.let { books[h] = it.copy(needsSync = false) } }
+        }
         override suspend fun updateFinishedStatus(
             bookHash: String,
             isFinished: Boolean,
@@ -168,7 +286,9 @@ class SyncMergeUnitTest {
         override suspend fun getSessionsForBook(bookHash: String): List<ReadingSessionEntity> =
             sessions.values.filter { it.bookHash == bookHash }
         override suspend fun getPendingSyncSessions(): List<ReadingSessionEntity> = sessions.values.filter { it.needsSync }
-        override suspend fun markSessionsSynced(sessionIds: List<String>) {}
+        override suspend fun markSessionsSynced(sessionIds: List<String>) {
+            sessionIds.forEach { id -> sessions[id]?.let { sessions[id] = it.copy(needsSync = false) } }
+        }
         override suspend fun getCachedFingerprint(uriString: String): FileFingerprintCacheEntity? = null
         override suspend fun upsertCachedFingerprint(entry: FileFingerprintCacheEntity) {}
     }

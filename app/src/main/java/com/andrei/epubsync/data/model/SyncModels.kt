@@ -42,7 +42,7 @@ data class ReadingSessionPayload(
 
 @Serializable
 data class SyncBundlePayload(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val exportedAtEpochMs: Long,
     val exportedByDeviceId: String,
     val exportedByDeviceLabel: String,
@@ -50,7 +50,11 @@ data class SyncBundlePayload(
     val positions: List<ReadingPositionPayload> = emptyList(),
     val sessions: List<ReadingSessionPayload> = emptyList(),
     val deletedBookHashes: List<String> = emptyList()
-)
+) {
+    companion object {
+        const val CURRENT_SCHEMA_VERSION = 2
+    }
+}
 
 @Serializable
 data class SyncSetupClipboardPayload(
