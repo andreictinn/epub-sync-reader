@@ -1,7 +1,10 @@
 package com.andrei.epubsync.ui.library
 
+import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,10 +15,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FolderOpen
@@ -38,13 +43,22 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.andrei.epubsync.data.db.BookEntity
+import com.andrei.epubsync.data.scanner.EpubCoverCache
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -144,7 +158,7 @@ fun LibraryScreen(
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 280.dp),
+                    columns = GridCells.Adaptive(minSize = 300.dp),
                     contentPadding = PaddingValues(bottom = 24.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -173,6 +187,21 @@ private fun BookCard(
     val progress = (item.position?.progression ?: 0.0).coerceIn(0.0, 1.0)
     val hasLocalFile = !book.localUri.isNullOrBlank()
 
+    val coverBitmap by produceState<ImageBitmap?>(initialValue = null, book.coverCachePath) {
+        val path = book.coverCachePath
+        value = if (!path.isNullOrBlank() && path != EpubCoverCache.NO_COVER_SENTINEL) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = File(path)
+                    if (file.exists()) BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+                    else null
+                }.getOrNull()
+            }
+        } else {
+            null
+        }
+    }
+
     Card(
         onClick = { if (hasLocalFile) onOpen() },
         colors = CardDefaults.cardColors(
@@ -180,79 +209,112 @@ private fun BookCard(
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
+            Box(
+                modifier = Modifier
+                    .size(width = 62.dp, height = 92.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MaterialTheme.colorScheme.secondaryContainer),
+                contentAlignment = Alignment.Center
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                if (coverBitmap != null) {
+                    Image(
+                        bitmap = coverBitmap!!,
+                        contentDescription = book.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
                     Text(
-                        text = book.title,
+                        text = book.title.take(2).uppercase(),
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = book.author ?: "Unknown Author",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(onClick = onToggleFinished) {
-                    Icon(
-                        imageVector = if (book.isFinished) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
-                        contentDescription = "Toggle Finished",
-                        tint = if (book.isFinished) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.outline
-                        }
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                 }
             }
 
-            if (progress > 0.0 || book.isFinished) {
-                val barValue = if (book.isFinished) 1f else progress.toFloat()
-                LinearProgressIndicator(
-                    progress = { barValue },
-                    modifier = Modifier.fillMaxWidth()
-                )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
                 ) {
-                    Text(
-                        text = when {
-                            book.isFinished -> "Finished" + (book.finishedYear?.let { " ($it)" } ?: "")
-                            else -> "${"%.1f".format(progress * 100)}% read"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    item.position?.sourceDeviceLabel?.let { src ->
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = src,
-                            style = MaterialTheme.typography.labelSmall,
+                            text = book.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = book.author ?: "Unknown Author",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    IconButton(
+                        onClick = onToggleFinished,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (book.isFinished) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
+                            contentDescription = "Toggle Finished",
+                            tint = if (book.isFinished) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outline
+                            }
+                        )
+                    }
                 }
-            }
 
-            if (!hasLocalFile) {
-                OutlinedButton(onClick = {}, enabled = false) {
-                    Text("Not stored on this device")
+                if (progress > 0.0 || book.isFinished) {
+                    val barValue = if (book.isFinished) 1f else progress.toFloat()
+                    LinearProgressIndicator(
+                        progress = { barValue },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = when {
+                                book.isFinished -> "Finished" + (book.finishedYear?.let { " ($it)" } ?: "")
+                                else -> "${"%.1f".format(progress * 100)}% read"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        item.position?.sourceDeviceLabel?.let { src ->
+                            Text(
+                                text = src,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                if (!hasLocalFile) {
+                    OutlinedButton(onClick = {}, enabled = false) {
+                        Text("Not stored on this device")
+                    }
                 }
             }
         }

@@ -25,6 +25,9 @@ interface LibraryDao {
     @Query("SELECT * FROM books WHERE needsSync = 1")
     suspend fun getPendingSyncBooks(): List<BookEntity>
 
+    @Query("UPDATE books SET coverCachePath = :coverCachePath WHERE bookHash = :bookHash")
+    suspend fun updateCoverCachePath(bookHash: String, coverCachePath: String)
+
     @Query("UPDATE books SET needsSync = 0 WHERE bookHash IN (:bookHashes)")
     suspend fun markBooksSynced(bookHashes: List<String>)
 

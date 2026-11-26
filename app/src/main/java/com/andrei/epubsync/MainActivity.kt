@@ -86,6 +86,7 @@ private fun EpubSyncApp(container: AppContainer) {
             val latestBook = allBooks.find { it.bookHash == route.book.bookHash } ?: route.book
             ReaderScreen(
                 book = latestBook,
+                libraryDao = container.database.libraryDao(),
                 positionRepo = container.positionRepository,
                 paceTracker = container.paceTracker,
                 onBack = { currentRoute = AppRoute.Library }

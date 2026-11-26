@@ -8,6 +8,9 @@ enum class ReaderTheme(
     val label: String,
     val surfaceColor: Color,
     val contentColor: Color,
+    val chromeBgColor: Color,
+    val chromeFgColor: Color,
+    val isDarkChrome: Boolean,
     val bgArgbInt: Int,
     val fgArgbInt: Int
 ) {
@@ -15,6 +18,9 @@ enum class ReaderTheme(
         label = "Light",
         surfaceColor = Color(0xFFFAFAFA),
         contentColor = Color(0xFF1A1A1A),
+        chromeBgColor = Color(0xFFF2F2F4),
+        chromeFgColor = Color(0xFF1A1A1A),
+        isDarkChrome = false,
         bgArgbInt = 0xFFFAFAFA.toInt(),
         fgArgbInt = 0xFF1A1A1A.toInt()
     ),
@@ -22,6 +28,9 @@ enum class ReaderTheme(
         label = "Sepia",
         surfaceColor = Color(0xFFF4ECD8),
         contentColor = Color(0xFF3B2F2F),
+        chromeBgColor = Color(0xFFEADFC6),
+        chromeFgColor = Color(0xFF3B2F2F),
+        isDarkChrome = false,
         bgArgbInt = 0xFFF4ECD8.toInt(),
         fgArgbInt = 0xFF3B2F2F.toInt()
     ),
@@ -29,6 +38,9 @@ enum class ReaderTheme(
         label = "Night",
         surfaceColor = Color(0xFF121212),
         contentColor = Color(0xFFE0E0E0),
+        chromeBgColor = Color(0xFF1E1E22),
+        chromeFgColor = Color(0xFFE5E5EA),
+        isDarkChrome = true,
         bgArgbInt = 0xFF121212.toInt(),
         fgArgbInt = 0xFFE0E0E0.toInt()
     )

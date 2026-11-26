@@ -10,15 +10,18 @@ import androidx.lifecycle.viewModelScope
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.LibraryDao
 import com.andrei.epubsync.data.db.ReadingPositionEntity
+import com.andrei.epubsync.data.scanner.EpubCoverCache
 import com.andrei.epubsync.data.scanner.LibraryScanner
 import com.andrei.epubsync.data.scanner.ScanSummary
 import com.andrei.epubsync.diagnostics.DiagnosticsLogger
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
 
@@ -46,6 +49,30 @@ class LibraryViewModel(
     private val isScanning = MutableStateFlow(false)
     private val lastScanSummary = MutableStateFlow<ScanSummary?>(null)
     private val folderUriString = MutableStateFlow(prefs.getString("library_tree_uri", null))
+
+    init {
+        backfillMissingCovers()
+    }
+
+    private fun backfillMissingCovers() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val appContext = getApplication<Application>()
+                val existing = libraryDao.getAllBooks()
+                for (book in existing) {
+                    val rawUri = book.localUri
+                    if (!rawUri.isNullOrBlank() && !EpubCoverCache.hasValidCachedEntry(book.coverCachePath)) {
+                        val path = EpubCoverCache.extractAndCacheCover(
+                            context = appContext,
+                            bookHash = book.bookHash,
+                            epubUri = Uri.parse(rawUri)
+                        )
+                        libraryDao.updateCoverCachePath(book.bookHash, path)
+                    }
+                }
+            }
+        }
+    }
 
     val uiState: StateFlow<LibraryUiState> = combine(
         libraryDao.observeAllBooks(),

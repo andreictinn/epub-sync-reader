@@ -72,14 +72,20 @@ class LibraryScanner(
 
                 val hash = EpubHasher.sha256Uri(resolver, doc.uri)
                 val meta = EpubMetadataExtractor.extractFromUri(resolver, doc.uri, doc.displayName)
-                val now = System.currentTimeMillis()
                 val existing = libraryDao.getBookByHash(hash)
+                val coverPath = if (EpubCoverCache.hasValidCachedEntry(existing?.coverCachePath)) {
+                    existing?.coverCachePath
+                } else {
+                    EpubCoverCache.extractAndCacheCover(context, hash, doc.uri)
+                }
+                val now = System.currentTimeMillis()
 
                 val entity = if (existing != null) {
                     existing.copy(
                         title = existing.title.ifBlank { meta.title },
                         author = existing.author ?: meta.author,
                         localUri = uriStr,
+                        coverCachePath = coverPath,
                         fileSizeBytes = doc.sizeBytes
                     )
                 } else {
@@ -88,6 +94,7 @@ class LibraryScanner(
                         title = meta.title,
                         author = meta.author,
                         localUri = uriStr,
+                        coverCachePath = coverPath,
                         fileSizeBytes = doc.sizeBytes,
                         addedAtEpochMs = now,
                         updatedAtEpochMs = now,
