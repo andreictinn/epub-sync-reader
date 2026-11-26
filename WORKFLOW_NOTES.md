@@ -34,6 +34,7 @@
    - *Security Rule:* Never hardcode API tokens in Git or bake them into `.apk` `BuildConfig` constants (GitHub automatically revokes tokens found in uploaded release artifacts). Instead, store `gistId` and `githubToken` strictly inside Android's private `SharedPreferences`, provisioned cleanly over USB (`adb`) or clipboard JSON.
    - *Coroutine Lifecycle Rule:* Triggering sync on `ReaderScreen`'s UI coroutine scope would cancel the HTTPS request the instant the user navigates back to `LibraryScreen`. Running sync on `AppContainer.appScope` (`SupervisorJob`) ensures background sync completes reliably after closing a book.
    - *Merge Ordering Rule:* Always **Pull -> Merge -> Push** (rather than Push-before-Pull) so an older offline device never overwrites newer reading progress on the remote Gist.
+   - *End-to-End Verification:* Provisioned `Google Pixel 11 Pro` over USB without printing or exposing tokens in chat/Git, and verified the live Secret Gist received **16 deduplicated books** (SHA-256 hashing automatically deduplicated 2 identical EPUB files out of the 17 files moved from Downloads!), **5 reading positions**, and **1 active reading session**.
 
 ---
 
