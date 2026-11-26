@@ -38,6 +38,8 @@
 9. **Closing the Loop to Personal Data Analysis & Cloud CI (Slice 3):**
    - Cut low-signal feature fluff (`recommendFromShelf` title-word matching) in favour of clean habit KPIs (active minutes, 7-day rolling time, current streak, device usage split, recent session feed, and 1-tap CSV export) plus a zero-dependency [fetch_reading_analytics.py](file:///c:/AI%20dev/Epub%20reader/scripts/fetch_reading_analytics.py) script for Power BI / Pandas.
    - *Android Signing Note for Future Over-The-Air Updates:* Android requires app updates to share the same signing certificate. Laptop USB builds use `~/.android/debug.keystore`; if switching between laptop-built APKs and GitHub Actions cloud-built APKs on the same device without uninstalling first, configure the same keystore in GitHub Repository Secrets.
+10. **Blanket `*.jar` in `.gitignore` Breaks `./gradlew` in CI:**
+   - *Catch:* The handover's `.gitignore` included `*.jar` without `!gradle/wrapper/gradle-wrapper.jar`. Local builds succeeded because `gradle-wrapper.jar` existed on disk, while GitHub Actions failed immediately with `ClassNotFoundException: org.gradle.wrapper.GradleWrapperMain`. Always whitelist `!gradle/wrapper/gradle-wrapper.jar` in Gradle projects.
 
 ---
 
