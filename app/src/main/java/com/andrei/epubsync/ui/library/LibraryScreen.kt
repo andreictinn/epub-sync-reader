@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
@@ -67,6 +68,7 @@ import java.io.File
 @Composable
 fun LibraryScreen(
     onOpenBook: (BookEntity) -> Unit,
+    onOpenInsights: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     isSyncConfigured: Boolean,
     isSyncing: Boolean,
@@ -130,6 +132,9 @@ fun LibraryScreen(
                     }
                     IconButton(onClick = { folderPicker.launch(null) }) {
                         Icon(Icons.Default.FolderOpen, contentDescription = "Choose EPUB Folder")
+                    }
+                    IconButton(onClick = onOpenInsights) {
+                        Icon(Icons.Default.BarChart, contentDescription = "Reading Analytics")
                     }
                     IconButton(onClick = onOpenDiagnostics) {
                         Icon(Icons.Outlined.Build, contentDescription = "Sync & Diagnostics")

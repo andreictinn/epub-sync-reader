@@ -24,9 +24,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.andrei.epubsync.analytics.InsightsEngine
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.diagnostics.DiagnosticsLogger
 import com.andrei.epubsync.ui.diagnostics.DiagnosticsScreen
+import com.andrei.epubsync.ui.insights.InsightsScreen
 import com.andrei.epubsync.ui.library.LibraryScreen
 import com.andrei.epubsync.ui.library.LibraryViewModel
 import com.andrei.epubsync.ui.reader.ReaderScreen
@@ -34,6 +36,7 @@ import com.andrei.epubsync.ui.reader.ReaderScreen
 private sealed interface AppRoute {
     data object Library : AppRoute
     data class Reader(val book: BookEntity) : AppRoute
+    data object Insights : AppRoute
     data object Diagnostics : AppRoute
 }
 
@@ -122,6 +125,7 @@ private fun EpubSyncApp(container: AppContainer) {
             val libraryVm: LibraryViewModel = viewModel(factory = libraryFactory)
             LibraryScreen(
                 onOpenBook = { book -> currentRoute = AppRoute.Reader(book) },
+                onOpenInsights = { currentRoute = AppRoute.Insights },
                 onOpenDiagnostics = { currentRoute = AppRoute.Diagnostics },
                 isSyncConfigured = syncConfig.isConfigured,
                 isSyncing = isSyncing,
@@ -146,6 +150,28 @@ private fun EpubSyncApp(container: AppContainer) {
                 positionRepo = container.positionRepository,
                 paceTracker = container.paceTracker,
                 onRequestBackgroundSync = { container.triggerBackgroundSync() },
+                onBack = { currentRoute = AppRoute.Library }
+            )
+        }
+
+        is AppRoute.Insights -> {
+            BackHandler { currentRoute = AppRoute.Library }
+            val metrics = remember(allBooks, allSessions) {
+                InsightsEngine.computeSummaryMetrics(allBooks, allSessions)
+            }
+            val yearlyGroups = remember(allBooks) {
+                InsightsEngine.groupFinishedBooksByYear(allBooks)
+            }
+            val achievements = remember(allBooks, allSessions) {
+                InsightsEngine.computeAchievements(allBooks, allSessions)
+            }
+
+            InsightsScreen(
+                books = allBooks,
+                sessions = allSessions,
+                metrics = metrics,
+                yearlyGroups = yearlyGroups,
+                achievements = achievements,
                 onBack = { currentRoute = AppRoute.Library }
             )
         }

@@ -1,0 +1,209 @@
+package com.andrei.epubsync.analytics
+
+import com.andrei.epubsync.data.db.BookEntity
+import com.andrei.epubsync.data.db.ReadingSessionEntity
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+data class YearlyReadGroup(
+    val year: Int,
+    val books: List<BookEntity>
+)
+
+data class DeviceUsageSplit(
+    val deviceLabel: String,
+    val activeMinutes: Long,
+    val sessionCount: Int,
+    val shareFraction: Float
+)
+
+data class ReadingSummaryMetrics(
+    val totalActiveMinutes: Long,
+    val last7DaysActiveMinutes: Long,
+    val totalFinishedBooks: Int,
+    val currentYearFinishedBooks: Int,
+    val distinctActiveDays: Int,
+    val currentStreakDays: Int,
+    val deviceSplits: List<DeviceUsageSplit>
+)
+
+data class AchievementItem(
+    val id: String,
+    val title: String,
+    val description: String,
+    val unlocked: Boolean,
+    val progressLabel: String
+)
+
+object InsightsEngine {
+
+    fun computeSummaryMetrics(
+        books: List<BookEntity>,
+        sessions: List<ReadingSessionEntity>,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): ReadingSummaryMetrics {
+        val today = Instant.ofEpochMilli(nowEpochMs).atZone(zoneId).toLocalDate()
+        val currentYear = today.year
+        val sevenDaysCutoffMs = nowEpochMs - 7L * 24L * 3_600_000L
+
+        val totalMs = sessions.sumOf { it.activeDurationMs }
+        val last7Ms = sessions.filter { it.startedAtEpochMs >= sevenDaysCutoffMs }.sumOf { it.activeDurationMs }
+
+        val finishedBooks = books.filter { it.isFinished }
+        val currentYearFinished = finishedBooks.count { book ->
+            val y = book.finishedYear ?: book.finishedAtEpochMs?.let {
+                Instant.ofEpochMilli(it).atZone(zoneId).year
+            }
+            y == currentYear
+        }
+
+        val activeDates = sessions.map {
+            Instant.ofEpochMilli(it.startedAtEpochMs).atZone(zoneId).toLocalDate()
+        }.toSet()
+
+        val streak = computeCurrentStreak(activeDates, today)
+
+        val totalMinutesSafe = (totalMs / 60_000L).coerceAtLeast(1L)
+        val splits = sessions
+            .groupBy { it.deviceLabel.ifBlank { it.deviceId } }
+            .map { (label, list) ->
+                val mins = list.sumOf { it.activeDurationMs } / 60_000L
+                DeviceUsageSplit(
+                    deviceLabel = label,
+                    activeMinutes = mins,
+                    sessionCount = list.size,
+                    shareFraction = (list.sumOf { it.activeDurationMs }.toDouble() / totalMs.coerceAtLeast(1L).toDouble())
+                        .toFloat()
+                        .coerceIn(0f, 1f)
+                )
+            }
+            .sortedByDescending { it.activeMinutes }
+
+        return ReadingSummaryMetrics(
+            totalActiveMinutes = totalMs / 60_000L,
+            last7DaysActiveMinutes = last7Ms / 60_000L,
+            totalFinishedBooks = finishedBooks.size,
+            currentYearFinishedBooks = currentYearFinished,
+            distinctActiveDays = activeDates.size,
+            currentStreakDays = streak,
+            deviceSplits = if (sessions.isEmpty()) emptyList() else splits
+        )
+    }
+
+    internal fun computeCurrentStreak(activeDates: Set<LocalDate>, today: LocalDate): Int {
+        if (activeDates.isEmpty()) return 0
+        var cursor = when {
+            today in activeDates -> today
+            today.minusDays(1) in activeDates -> today.minusDays(1)
+            else -> return 0
+        }
+        var count = 0
+        while (cursor in activeDates) {
+            count++
+            cursor = cursor.minusDays(1)
+        }
+        return count
+    }
+
+    fun groupFinishedBooksByYear(
+        books: List<BookEntity>,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): List<YearlyReadGroup> {
+        val finished = books.filter { it.isFinished }
+        val byYear = finished.groupBy { book ->
+            book.finishedYear ?: book.finishedAtEpochMs?.let {
+                Instant.ofEpochMilli(it).atZone(zoneId).year
+            } ?: 0
+        }
+        return byYear.entries
+            .sortedByDescending { it.key }
+            .map { (year, items) ->
+                YearlyReadGroup(
+                    year = year,
+                    books = items.sortedByDescending { it.finishedAtEpochMs ?: 0L }
+                )
+            }
+    }
+
+    fun computeAchievements(
+        books: List<BookEntity>,
+        sessions: List<ReadingSessionEntity>,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): List<AchievementItem> {
+        val finishedCount = books.count { it.isFinished }
+        val distinctDevices = sessions.map { it.deviceId }.distinct().size
+        val activeDays = sessions.map {
+            Instant.ofEpochMilli(it.startedAtEpochMs).atZone(zoneId).toLocalDate()
+        }.distinct().size
+        val totalMinutes = sessions.sumOf { it.activeDurationMs } / 60_000L
+
+        return listOf(
+            AchievementItem(
+                id = "first_finish",
+                title = "Cover to Cover",
+                description = "Finish your first book in the library.",
+                unlocked = finishedCount >= 1,
+                progressLabel = "${finishedCount.coerceAtMost(1)} / 1"
+            ),
+            AchievementItem(
+                id = "cross_screen",
+                title = "Two-Screen Reader",
+                description = "Log synced reading sessions across 2+ devices.",
+                unlocked = distinctDevices >= 2,
+                progressLabel = "${distinctDevices.coerceAtMost(2)} / 2 devices"
+            ),
+            AchievementItem(
+                id = "steady_habit",
+                title = "Steady Habit",
+                description = "Read on 14 distinct days.",
+                unlocked = activeDays >= 14,
+                progressLabel = "${activeDays.coerceAtMost(14)} / 14 days"
+            ),
+            AchievementItem(
+                id = "deep_focus",
+                title = "Deep Focus",
+                description = "Accumulate 10 hours (600 min) of active reading.",
+                unlocked = totalMinutes >= 600L,
+                progressLabel = "$totalMinutes / 600 min"
+            ),
+            AchievementItem(
+                id = "ten_books",
+                title = "Shelf Momentum",
+                description = "Complete 10 books across your reading log.",
+                unlocked = finishedCount >= 10,
+                progressLabel = "$finishedCount / 10"
+            )
+        )
+    }
+
+    fun buildSessionsCsv(
+        books: List<BookEntity>,
+        sessions: List<ReadingSessionEntity>
+    ): String {
+        val booksByHash = books.associateBy { it.bookHash }
+        val header = "session_id,book_title,author,device,started_iso,active_seconds,start_pct,end_pct"
+        val rows = sessions.sortedByDescending { it.startedAtEpochMs }.map { s ->
+            val book = booksByHash[s.bookHash]
+            val title = csvEscape(book?.title ?: s.bookHash.take(10))
+            val author = csvEscape(book?.author ?: "")
+            val device = csvEscape(s.deviceLabel)
+            val iso = Instant.ofEpochMilli(s.startedAtEpochMs).toString()
+            val secs = s.activeDurationMs / 1000L
+            val startPct = "%.2f".format(s.startProgression * 100.0)
+            val endPct = "%.2f".format(s.endProgression * 100.0)
+            "${s.sessionId},$title,$author,$device,$iso,$secs,$startPct,$endPct"
+        }
+        return (listOf(header) + rows).joinToString("\n")
+    }
+
+    private fun csvEscape(raw: String): String {
+        val cleaned = raw.replace("\"", "\"\"")
+        return if (cleaned.contains(',') || cleaned.contains('"') || cleaned.contains('\n')) {
+            "\"$cleaned\""
+        } else {
+            cleaned
+        }
+    }
+}

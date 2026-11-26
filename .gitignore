@@ -32,3 +32,4 @@ Thumbs.db
 
 # Local test artifacts & books
 *.epub
+analytics_exports/

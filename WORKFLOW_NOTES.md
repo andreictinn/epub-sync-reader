@@ -35,6 +35,9 @@
    - *Coroutine Lifecycle Rule:* Triggering sync on `ReaderScreen`'s UI coroutine scope would cancel the HTTPS request the instant the user navigates back to `LibraryScreen`. Running sync on `AppContainer.appScope` (`SupervisorJob`) ensures background sync completes reliably after closing a book.
    - *Merge Ordering Rule:* Always **Pull -> Merge -> Push** (rather than Push-before-Pull) so an older offline device never overwrites newer reading progress on the remote Gist.
    - *End-to-End Verification:* Provisioned `Google Pixel 11 Pro` over USB without printing or exposing tokens in chat/Git, and verified the live Secret Gist received **16 deduplicated books** (SHA-256 hashing automatically deduplicated 2 identical EPUB files out of the 17 files moved from Downloads!), **5 reading positions**, and **1 active reading session**.
+9. **Closing the Loop to Personal Data Analysis & Cloud CI (Slice 3):**
+   - Cut low-signal feature fluff (`recommendFromShelf` title-word matching) in favour of clean habit KPIs (active minutes, 7-day rolling time, current streak, device usage split, recent session feed, and 1-tap CSV export) plus a zero-dependency [fetch_reading_analytics.py](file:///c:/AI%20dev/Epub%20reader/scripts/fetch_reading_analytics.py) script for Power BI / Pandas.
+   - *Android Signing Note for Future Over-The-Air Updates:* Android requires app updates to share the same signing certificate. Laptop USB builds use `~/.android/debug.keystore`; if switching between laptop-built APKs and GitHub Actions cloud-built APKs on the same device without uninstalling first, configure the same keystore in GitHub Repository Secrets.
 
 ---
 
