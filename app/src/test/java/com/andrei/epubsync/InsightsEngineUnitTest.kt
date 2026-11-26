@@ -12,7 +12,7 @@ import java.time.ZoneOffset
 class InsightsEngineUnitTest {
 
     @Test
-    fun `streak and multi-device split calculate accurately`() {
+    fun `streak, multi-device split, and font WPM experiment calculate accurately`() {
         val zone = ZoneOffset.UTC
         val day3 = LocalDate.of(2026, 11, 26)
         val day2 = day3.minusDays(1)
@@ -23,6 +23,7 @@ class InsightsEngineUnitTest {
                 bookHash = "b1",
                 title = "The Dispossessed",
                 author = "Ursula K. Le Guin",
+                estimatedTotalWords = 120_000,
                 isFinished = true,
                 finishedYear = 2026,
                 finishedAtEpochMs = day3.atStartOfDay(zone).toInstant().toEpochMilli(),
@@ -35,34 +36,40 @@ class InsightsEngineUnitTest {
                 sessionId = "s1",
                 bookHash = "b1",
                 deviceId = "pixel",
-                deviceLabel = "Pixel 11 Pro",
+                deviceLabel = "Google Pixel 11 Pro",
                 startedAtEpochMs = day1.atTime(8, 30).toInstant(zone).toEpochMilli(),
                 endedAtEpochMs = day1.atTime(9, 0).toInstant(zone).toEpochMilli(),
                 activeDurationMs = 1_800_000L, // 30m
                 startProgression = 0.0,
-                endProgression = 0.2
+                endProgression = 0.075, // 9,000 words in 30m = 300 WPM
+                fontFamily = "Literata",
+                estimatedWordsRead = 9_000
             ),
             ReadingSessionEntity(
                 sessionId = "s2",
                 bookHash = "b1",
                 deviceId = "fire",
-                deviceLabel = "Fire Max 11",
+                deviceLabel = "Amazon Fire Max 11",
                 startedAtEpochMs = day2.atTime(21, 0).toInstant(zone).toEpochMilli(),
                 endedAtEpochMs = day2.atTime(21, 30).toInstant(zone).toEpochMilli(),
                 activeDurationMs = 1_800_000L, // 30m
-                startProgression = 0.2,
-                endProgression = 0.5
+                startProgression = 0.075,
+                endProgression = 0.135, // 7,200 words in 30m = 240 WPM
+                fontFamily = "Roboto Sans",
+                estimatedWordsRead = 7_200
             ),
             ReadingSessionEntity(
                 sessionId = "s3",
                 bookHash = "b1",
                 deviceId = "pixel",
-                deviceLabel = "Pixel 11 Pro",
+                deviceLabel = "Google Pixel 11 Pro",
                 startedAtEpochMs = day3.atTime(12, 0).toInstant(zone).toEpochMilli(),
                 endedAtEpochMs = day3.atTime(12, 30).toInstant(zone).toEpochMilli(),
                 activeDurationMs = 1_800_000L, // 30m
-                startProgression = 0.5,
-                endProgression = 1.0
+                startProgression = 0.135,
+                endProgression = 0.210, // 9,000 words in 30m = 300 WPM
+                fontFamily = "Literata",
+                estimatedWordsRead = 9_000
             )
         )
 
@@ -73,6 +80,14 @@ class InsightsEngineUnitTest {
         assertEquals(3, summary.currentStreakDays)
         assertEquals(1, summary.currentYearFinishedBooks)
         assertEquals(2, summary.deviceSplits.size)
+        assertEquals(280, summary.globalAverageWpm)
+
+        // Literata (300 WPM) should rank ahead of Roboto Sans (240 WPM)
+        assertEquals(2, summary.fontStats.size)
+        assertEquals("Literata", summary.fontStats[0].fontLabel)
+        assertEquals(300, summary.fontStats[0].wordsPerMinute)
+        assertEquals("Roboto Sans", summary.fontStats[1].fontLabel)
+        assertEquals(240, summary.fontStats[1].wordsPerMinute)
 
         val badges = InsightsEngine.computeAchievements(books, sessions, zoneId = zone)
         assertTrue(badges.first { it.id == "cross_screen" }.unlocked)

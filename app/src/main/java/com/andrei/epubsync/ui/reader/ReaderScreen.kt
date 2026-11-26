@@ -3,9 +3,11 @@ package com.andrei.epubsync.ui.reader
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,9 +20,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -28,6 +37,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -51,7 +62,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontStyle as ComposeFontStyle
+import androidx.compose.ui.text.font.FontWeight as ComposeFontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -62,24 +74,33 @@ import androidx.fragment.app.FragmentContainerView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.andrei.epubsync.analytics.ReadingPaceTracker
+import com.andrei.epubsync.data.db.AnnotationEntity
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.LibraryDao
 import com.andrei.epubsync.data.db.ReadingSessionEntity
 import com.andrei.epubsync.diagnostics.DiagnosticsLogger
+import com.andrei.epubsync.reader.ReaderFontChoice
 import com.andrei.epubsync.reader.ReaderPositionRepository
 import com.andrei.epubsync.reader.ReaderPrefsState
 import com.andrei.epubsync.reader.ReaderPrefsStore
 import com.andrei.epubsync.reader.ReaderTheme
 import com.andrei.epubsync.reader.ReadingLayoutMode
 import kotlinx.coroutines.launch
+import org.json.JSONObject
+import org.readium.r2.navigator.Decoration
 import org.readium.r2.navigator.epub.EpubNavigatorFactory
 import org.readium.r2.navigator.epub.EpubNavigatorFragment
 import org.readium.r2.navigator.epub.EpubPreferences
+import org.readium.r2.navigator.epub.css.FontStyle
+import org.readium.r2.navigator.epub.css.FontWeight
 import org.readium.r2.navigator.input.InputListener
 import org.readium.r2.navigator.input.TapEvent
 import org.readium.r2.navigator.preferences.Color as ReadiumColor
+import org.readium.r2.navigator.preferences.FontFamily
+import org.readium.r2.navigator.preferences.Spread
 import org.readium.r2.navigator.preferences.Theme as ReadiumTheme
 import org.readium.r2.navigator.util.DirectionalNavigationAdapter
 import org.readium.r2.shared.ExperimentalReadiumApi
@@ -87,12 +108,14 @@ import org.readium.r2.shared.publication.Link
 import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.publication.Publication
 import org.readium.r2.shared.publication.services.locateProgression
+import org.readium.r2.shared.publication.services.positions
 import org.readium.r2.shared.util.asset.AssetRetriever
 import org.readium.r2.shared.util.getOrElse
 import org.readium.r2.shared.util.http.DefaultHttpClient
 import org.readium.r2.shared.util.toAbsoluteUrl
 import org.readium.r2.streamer.PublicationOpener
 import org.readium.r2.streamer.parser.DefaultPublicationParser
+import kotlin.math.abs
 
 private data class FlatTocEntry(
     val link: Link,
@@ -118,10 +141,48 @@ private fun formatMinutesRemaining(mins: Int): String =
         "~${mins}m left"
     }
 
+@OptIn(ExperimentalReadiumApi::class)
+private fun buildCustomFontNavigatorConfig(): EpubNavigatorFragment.Configuration =
+    EpubNavigatorFragment.Configuration(
+        servedAssets = listOf("fonts/*")
+    ).apply {
+        addFontFamilyDeclaration(FontFamily("Literata")) {
+            addFontFace {
+                addSource("fonts/Literata-Regular.ttf", preload = true)
+                setFontStyle(FontStyle.NORMAL)
+                setFontWeight(200..900)
+            }
+            addFontFace {
+                addSource("fonts/Literata-Italic.ttf", preload = false)
+                setFontStyle(FontStyle.ITALIC)
+                setFontWeight(200..900)
+            }
+        }
+        addFontFamilyDeclaration(FontFamily("Atkinson Hyperlegible")) {
+            addFontFace {
+                addSource("fonts/AtkinsonHyperlegible-Regular.ttf", preload = true)
+                setFontStyle(FontStyle.NORMAL)
+                setFontWeight(FontWeight.NORMAL)
+            }
+            addFontFace {
+                addSource("fonts/AtkinsonHyperlegible-Italic.ttf", preload = false)
+                setFontStyle(FontStyle.ITALIC)
+                setFontWeight(FontWeight.NORMAL)
+            }
+            addFontFace {
+                addSource("fonts/AtkinsonHyperlegible-Bold.ttf", preload = false)
+                setFontStyle(FontStyle.NORMAL)
+                setFontWeight(FontWeight.BOLD)
+            }
+        }
+    }
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalReadiumApi::class)
 @Composable
 fun ReaderScreen(
     book: BookEntity,
+    allSessions: List<ReadingSessionEntity>,
+    deviceLabel: String,
     libraryDao: LibraryDao,
     positionRepo: ReaderPositionRepository,
     paceTracker: ReadingPaceTracker,
@@ -138,25 +199,66 @@ fun ReaderScreen(
     var prefsState by remember { mutableStateOf(prefsStore.load()) }
     var showChrome by remember { mutableStateOf(false) }
     var showTocSheet by remember { mutableStateOf(false) }
+    var showAnnotationsSheet by remember { mutableStateOf(false) }
+    var statusToast by remember { mutableStateOf<String?>(null) }
+
     var publication by remember { mutableStateOf<Publication?>(null) }
     var tocEntries by remember { mutableStateOf<List<FlatTocEntry>>(emptyList()) }
     var bookSessions by remember { mutableStateOf<List<ReadingSessionEntity>>(emptyList()) }
+    var bookTotalWords by remember(book.estimatedTotalWords) { mutableStateOf(book.estimatedTotalWords) }
     var initialLocator by remember { mutableStateOf<Locator?>(null) }
     var currentLocator by remember { mutableStateOf<Locator?>(null) }
     var progression by remember { mutableDoubleStateOf(0.0) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var navigatorRef by remember { mutableStateOf<EpubNavigatorFragment?>(null) }
 
+    val annotations by libraryDao.observeActiveAnnotationsForBook(book.bookHash)
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
     val containerId = remember { View.generateViewId() }
     val fragmentTag = remember(book.bookHash) { "epub_nav_${book.bookHash.take(12)}" }
 
-    // Harmonize Android status/navigation bar icon brightness with Light / Sepia / Night reader theme
+    // Apply status-bar contrast, keep-screen-on, and custom reader brightness cleanly
     SideEffect {
         val window = activity?.window ?: return@SideEffect
         val controller = WindowCompat.getInsetsController(window, view)
         val useLightIcons = prefsState.theme.isDarkChrome
         controller.isAppearanceLightStatusBars = !useLightIcons
         controller.isAppearanceLightNavigationBars = !useLightIcons
+
+        if (prefsState.keepScreenOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+
+        val lp = window.attributes
+        val targetBrightness = if (prefsState.customBrightness < 0f) {
+            WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        } else {
+            prefsState.customBrightness.coerceIn(0.04f, 1.0f)
+        }
+        if (abs(lp.screenBrightness - targetBrightness) > 0.005f) {
+            lp.screenBrightness = targetBrightness
+            window.attributes = lp
+        }
+    }
+
+    // Re-apply Readium highlight decorations whenever synced/local highlights change
+    LaunchedEffect(annotations, navigatorRef) {
+        val nav = navigatorRef ?: return@LaunchedEffect
+        val decorations = annotations
+            .filter { it.kind == AnnotationEntity.KIND_HIGHLIGHT }
+            .mapNotNull { ann ->
+                val loc = runCatching { Locator.fromJSON(JSONObject(ann.locatorJson)) }.getOrNull()
+                    ?: return@mapNotNull null
+                Decoration(
+                    id = ann.annotationId,
+                    locator = loc,
+                    style = Decoration.Style.Highlight(tint = 0x66FFD54F)
+                )
+            }
+        runCatching { nav.applyDecorations(decorations, group = "user_highlights") }
     }
 
     fun buildEpubPreferences(state: ReaderPrefsState): EpubPreferences {
@@ -165,9 +267,13 @@ fun ReaderScreen(
             ReaderTheme.SEPIA -> ReadiumTheme.SEPIA
             ReaderTheme.DARK -> ReadiumTheme.DARK
         }
+        val family = state.fontChoice.cssFamilyName?.let { FontFamily(it) }
         return EpubPreferences(
             theme = readiumTheme,
+            spread = Spread.NEVER, // Always single-page even on 11-inch Fire Max 11 landscape
             scroll = state.layoutMode == ReadingLayoutMode.SCROLL,
+            fontFamily = family,
+            publisherStyles = if (family != null) false else null,
             fontSize = state.fontSize,
             backgroundColor = ReadiumColor(state.theme.bgArgbInt),
             textColor = ReadiumColor(state.theme.fgArgbInt)
@@ -175,9 +281,16 @@ fun ReaderScreen(
     }
 
     fun applyPrefs(next: ReaderPrefsState) {
+        val fontChanged = next.fontChoice != prefsState.fontChoice
         prefsState = next
         prefsStore.save(next)
         navigatorRef?.submitPreferences(buildEpubPreferences(next))
+        if (fontChanged) {
+            scope.launch {
+                paceTracker.switchFontMidSession(next.fontChoice.label)
+                bookSessions = libraryDao.getSessionsForBook(book.bookHash)
+            }
+        }
     }
 
     fun saveBookmarkOnly() {
@@ -237,6 +350,21 @@ fun ReaderScreen(
                 return@LaunchedEffect
             }
 
+            // Estimate book word count from Readium's 1,024-byte text blocks (~180 words per position)
+            val resolvedWords = bookTotalWords ?: runCatching {
+                val posCount = pub.positions().size
+                if (posCount > 0) (posCount * 180).coerceAtLeast(500) else null
+            }.getOrNull()
+
+            if (resolvedWords != null && book.estimatedTotalWords == null) {
+                bookTotalWords = resolvedWords
+                libraryDao.updateEstimatedTotalWords(
+                    bookHash = book.bookHash,
+                    estimatedTotalWords = resolvedWords,
+                    updatedAtEpochMs = System.currentTimeMillis()
+                )
+            }
+
             val saved = positionRepo.loadSavedLocator(book.bookHash)
             val startProg = saved?.locations?.totalProgression ?: saved?.locations?.progression ?: 0.0
             initialLocator = saved
@@ -245,8 +373,13 @@ fun ReaderScreen(
             tocEntries = flattenToc(pub.tableOfContents)
             bookSessions = libraryDao.getSessionsForBook(book.bookHash)
             publication = pub
-            paceTracker.startSession(bookHash = book.bookHash, currentProgression = startProg)
-            DiagnosticsLogger.log("INFO", "ReaderScreen", "Opened '${book.title}' (${book.bookHash.take(8)})")
+            paceTracker.startSession(
+                bookHash = book.bookHash,
+                currentProgression = startProg,
+                fontLabel = prefsState.fontChoice.label,
+                bookEstimatedTotalWords = resolvedWords
+            )
+            DiagnosticsLogger.log("INFO", "ReaderScreen", "Opened '${book.title}' (${book.bookHash.take(8)}) words=${resolvedWords ?: -1}")
         } catch (e: Exception) {
             errorMessage = "Reader error: ${e.message}"
             DiagnosticsLogger.log("ERROR", "ReaderScreen", "Exception opening '${book.title}': ${e.message}")
@@ -258,7 +391,12 @@ fun ReaderScreen(
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     if (publication != null) {
-                        paceTracker.startSession(bookHash = book.bookHash, currentProgression = progression)
+                        paceTracker.startSession(
+                            bookHash = book.bookHash,
+                            currentProgression = progression,
+                            fontLabel = prefsState.fontChoice.label,
+                            bookEstimatedTotalWords = bookTotalWords
+                        )
                     }
                 }
                 Lifecycle.Event.ON_STOP -> {
@@ -270,8 +408,12 @@ fun ReaderScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            // Restore default status bar contrast on exit
+            // Restore window flags, brightness, and status bar contrast on exit
             activity?.window?.let { win ->
+                win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                val lp = win.attributes
+                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                win.attributes = lp
                 val controller = WindowCompat.getInsetsController(win, view)
                 controller.isAppearanceLightStatusBars = true
                 controller.isAppearanceLightNavigationBars = true
@@ -299,8 +441,80 @@ fun ReaderScreen(
                     )
             }?.title
     }
-    val paceEstimate = remember(bookSessions, progression) {
-        paceTracker.estimatePace(bookSessions, progression)
+    val nearbyBookmark = remember(annotations, progression) {
+        annotations.firstOrNull {
+            it.kind == AnnotationEntity.KIND_BOOKMARK && abs(it.progression - progression) < 0.003
+        }
+    }
+    val paceEstimate = remember(bookSessions, allSessions, progression, bookTotalWords) {
+        paceTracker.estimatePace(
+            bookSessions = bookSessions,
+            currentProgression = progression,
+            allSessions = allSessions,
+            bookEstimatedTotalWords = bookTotalWords
+        )
+    }
+
+    fun toggleBookmarkAtCurrentSpot() {
+        val loc = currentLocator ?: return
+        scope.launch {
+            val now = System.currentTimeMillis()
+            if (nearbyBookmark != null) {
+                libraryDao.softDeleteAnnotation(nearbyBookmark.annotationId, now)
+                statusToast = "Removed bookmark"
+            } else {
+                val snippet = loc.text.highlight?.take(140) ?: loc.text.before?.takeLast(90)
+                libraryDao.upsertAnnotation(
+                    AnnotationEntity(
+                        bookHash = book.bookHash,
+                        kind = AnnotationEntity.KIND_BOOKMARK,
+                        locatorJson = loc.toJSON().toString(),
+                        progression = progression.coerceIn(0.0, 1.0),
+                        chapterTitle = activeChapterTitle,
+                        selectedText = snippet,
+                        createdAtEpochMs = now,
+                        updatedAtEpochMs = now,
+                        sourceDeviceLabel = deviceLabel,
+                        needsSync = true
+                    )
+                )
+                statusToast = "Saved bookmark at ${"%.1f".format(progression * 100)}%"
+            }
+            onRequestBackgroundSync()
+        }
+    }
+
+    fun saveHighlightFromCurrentSelection() {
+        val nav = navigatorRef ?: return
+        scope.launch {
+            val sel = runCatching { nav.currentSelection() }.getOrNull()
+            val selLoc = sel?.locator
+            val quote = selLoc?.text?.highlight?.trim()
+            if (selLoc == null || quote.isNullOrBlank()) {
+                statusToast = "Long-press text in the book first, then tap Highlight"
+                return@launch
+            }
+            val now = System.currentTimeMillis()
+            val prog = (selLoc.locations.totalProgression ?: selLoc.locations.progression ?: progression)
+                .coerceIn(0.0, 1.0)
+            libraryDao.upsertAnnotation(
+                AnnotationEntity(
+                    bookHash = book.bookHash,
+                    kind = AnnotationEntity.KIND_HIGHLIGHT,
+                    locatorJson = selLoc.toJSON().toString(),
+                    progression = prog,
+                    chapterTitle = activeChapterTitle,
+                    selectedText = quote.take(500),
+                    createdAtEpochMs = now,
+                    updatedAtEpochMs = now,
+                    sourceDeviceLabel = deviceLabel,
+                    needsSync = true
+                )
+            )
+            runCatching { nav.clearSelection() }
+            statusToast = "Saved highlight (${quote.take(28)}...)"
+            onRequestBackgroundSync()
+        }
     }
 
     Box(
@@ -355,7 +569,8 @@ fun ReaderScreen(
                                     val navFactory = EpubNavigatorFactory(activePub)
                                     fm.fragmentFactory = navFactory.createFragmentFactory(
                                         initialLocator = initialLocator,
-                                        initialPreferences = buildEpubPreferences(prefsState)
+                                        initialPreferences = buildEpubPreferences(prefsState),
+                                        configuration = buildCustomFontNavigatorConfig()
                                     )
                                     (fm.fragmentFactory.instantiate(
                                         activity.classLoader,
@@ -369,13 +584,12 @@ fun ReaderScreen(
 
                                 navigatorRef = fragment
 
-                                // 1. Edge taps & arrow/volume keys turn pages
                                 fragment.addInputListener(
                                     DirectionalNavigationAdapter(navigator = fragment)
                                 )
-                                // 2. Center tap toggles top/bottom reader controls
                                 fragment.addInputListener(object : InputListener {
                                     override fun onTap(event: TapEvent): Boolean {
+                                        statusToast = null
                                         showChrome = !showChrome
                                         return true
                                     }
@@ -413,9 +627,9 @@ fun ReaderScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = activeChapterTitle ?: book.title,
+                        text = statusToast ?: activeChapterTitle ?: book.title,
                         style = MaterialTheme.typography.labelSmall,
-                        color = prefsState.theme.contentColor.copy(alpha = 0.55f),
+                        color = prefsState.theme.contentColor.copy(alpha = if (statusToast != null) 0.85f else 0.55f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
@@ -453,7 +667,7 @@ fun ReaderScreen(
                 navigationIcon = {
                     OutlinedButton(
                         onClick = {
-                            flushBookmarkAndEndSession()
+                            flushBookmarkAndEndSession(triggerRemoteSync = true)
                             onBack()
                         },
                         colors = ButtonDefaults.outlinedButtonColors(
@@ -465,6 +679,31 @@ fun ReaderScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { toggleBookmarkAtCurrentSpot() }) {
+                        Icon(
+                            imageVector = if (nearbyBookmark != null) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            contentDescription = "Bookmark Current Spot",
+                            tint = prefsState.theme.chromeFgColor
+                        )
+                    }
+                    IconButton(onClick = { saveHighlightFromCurrentSelection() }) {
+                        Icon(
+                            imageVector = Icons.Default.FormatQuote,
+                            contentDescription = "Highlight Selected Text",
+                            tint = prefsState.theme.chromeFgColor
+                        )
+                    }
+                    if (annotations.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = { showAnnotationsSheet = true },
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = prefsState.theme.chromeFgColor
+                            ),
+                            modifier = Modifier.padding(end = 4.dp)
+                        ) {
+                            Text("Marks (${annotations.size})")
+                        }
+                    }
                     if (tocEntries.isNotEmpty()) {
                         OutlinedButton(
                             onClick = { showTocSheet = true },
@@ -515,9 +754,16 @@ fun ReaderScreen(
                                 style = MaterialTheme.typography.labelLarge,
                                 color = prefsState.theme.chromeFgColor
                             )
-                            paceEstimate.estimatedMinutesRemaining?.let { mins ->
+                            val paceLine = buildString {
+                                paceEstimate.estimatedMinutesRemaining?.let { append(formatMinutesRemaining(it)) }
+                                paceEstimate.estimatedWordsPerMinute?.let { wpm ->
+                                    if (isNotEmpty()) append(" • ")
+                                    append("$wpm WPM")
+                                }
+                            }
+                            if (paceLine.isNotEmpty()) {
                                 Text(
-                                    text = formatMinutesRemaining(mins),
+                                    text = paceLine,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = prefsState.theme.chromeFgColor.copy(alpha = 0.72f)
                                 )
@@ -569,8 +815,30 @@ fun ReaderScreen(
                         }
                     )
 
+                    // Font selector row (for individuated reading speed experiment)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ReaderFontChoice.entries.forEach { fc ->
+                            FilterChip(
+                                selected = prefsState.fontChoice == fc,
+                                onClick = { applyPrefs(prefsState.copy(fontChoice = fc)) },
+                                label = { Text(fc.label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    labelColor = prefsState.theme.chromeFgColor
+                                )
+                            )
+                        }
+                    }
+
+                    // Theme + Layout + Keep-Screen-On row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         ReaderTheme.entries.forEach { t ->
@@ -583,12 +851,6 @@ fun ReaderScreen(
                                 )
                             )
                         }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
                         ReadingLayoutMode.entries.forEach { mode ->
                             FilterChip(
                                 selected = prefsState.layoutMode == mode,
@@ -599,11 +861,133 @@ fun ReaderScreen(
                                 )
                             )
                         }
+                        FilterChip(
+                            selected = prefsState.keepScreenOn,
+                            onClick = { applyPrefs(prefsState.copy(keepScreenOn = !prefsState.keepScreenOn)) },
+                            label = { Text("Keep Awake") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                labelColor = prefsState.theme.chromeFgColor
+                            )
+                        )
+                    }
+
+                    // Brightness slider + System Auto reset
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (prefsState.customBrightness < 0f) {
+                                "Bright: Auto"
+                            } else {
+                                "Bright: ${(prefsState.customBrightness * 100).toInt()}%"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = prefsState.theme.chromeFgColor
+                        )
+                        Slider(
+                            value = if (prefsState.customBrightness < 0f) 0.5f else prefsState.customBrightness,
+                            onValueChange = { v ->
+                                applyPrefs(prefsState.copy(customBrightness = v.coerceIn(0.04f, 1.0f)))
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (prefsState.customBrightness >= 0f) {
+                            OutlinedButton(
+                                onClick = { applyPrefs(prefsState.copy(customBrightness = -1f)) },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = prefsState.theme.chromeFgColor
+                                )
+                            ) {
+                                Text("Auto")
+                            }
+                        }
                     }
                 }
             }
         }
 
+        // Bookmarks & Highlights Bottom Sheet
+        if (showAnnotationsSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showAnnotationsSheet = false },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = prefsState.theme.chromeBgColor,
+                contentColor = prefsState.theme.chromeFgColor
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Bookmarks & Highlights (${annotations.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = ComposeFontWeight.SemiBold,
+                        color = prefsState.theme.chromeFgColor,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                    )
+                    HorizontalDivider(color = prefsState.theme.chromeFgColor.copy(alpha = 0.15f))
+                    LazyColumn(
+                        contentPadding = PaddingValues(bottom = 32.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(annotations, key = { it.annotationId }) { ann ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showAnnotationsSheet = false
+                                        showChrome = false
+                                        val loc = runCatching { Locator.fromJSON(JSONObject(ann.locatorJson)) }.getOrNull()
+                                        if (loc != null) {
+                                            navigatorRef?.go(loc, animated = false)
+                                        }
+                                    }
+                                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${if (ann.kind == AnnotationEntity.KIND_HIGHLIGHT) "Highlight" else "Bookmark"} • ${"%.1f".format(ann.progression * 100)}%" +
+                                            (ann.chapterTitle?.let { " • $it" } ?: ""),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = ComposeFontWeight.SemiBold,
+                                        color = prefsState.theme.chromeFgColor
+                                    )
+                                    if (!ann.selectedText.isNullOrBlank()) {
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = "“${ann.selectedText}”",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontStyle = ComposeFontStyle.Italic,
+                                            color = prefsState.theme.chromeFgColor.copy(alpha = 0.82f),
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        scope.launch {
+                                            libraryDao.softDeleteAnnotation(ann.annotationId, System.currentTimeMillis())
+                                            onRequestBackgroundSync()
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DeleteOutline,
+                                        contentDescription = "Delete",
+                                        tint = prefsState.theme.chromeFgColor.copy(alpha = 0.7f)
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = prefsState.theme.chromeFgColor.copy(alpha = 0.08f))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Chapters (TOC) Bottom Sheet
         if (showTocSheet && tocEntries.isNotEmpty()) {
             ModalBottomSheet(
                 onDismissRequest = { showTocSheet = false },
@@ -615,7 +999,7 @@ fun ReaderScreen(
                     Text(
                         text = "Chapters (${tocEntries.size})",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = ComposeFontWeight.SemiBold,
                         color = prefsState.theme.chromeFgColor,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                     )
@@ -648,7 +1032,7 @@ fun ReaderScreen(
                                 Text(
                                     text = entry.title,
                                     style = if (isCurrent) {
-                                        MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                                        MaterialTheme.typography.bodyMedium.copy(fontWeight = ComposeFontWeight.Bold)
                                     } else {
                                         MaterialTheme.typography.bodyMedium
                                     },

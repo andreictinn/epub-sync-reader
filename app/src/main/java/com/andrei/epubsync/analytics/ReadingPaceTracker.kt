@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 
 data class PaceEstimate(
     val progressionPerMinute: Double,
+    val estimatedWordsPerMinute: Int?,
     val estimatedMinutesRemaining: Int?,
     val totalActiveMinutes: Long
 )
@@ -21,6 +22,8 @@ class ReadingPaceTracker(
     private val tag = "ReadingPaceTracker"
 
     private var activeBookHash: String? = null
+    private var activeFontLabel: String? = null
+    private var activeBookTotalWords: Int? = null
     private var sessionStartMs: Long = 0L
     private var lastActivityMs: Long = 0L
     private var accumulatedActiveMs: Long = 0L
@@ -31,15 +34,53 @@ class ReadingPaceTracker(
     fun startSession(
         bookHash: String,
         currentProgression: Double,
+        fontLabel: String? = null,
+        bookEstimatedTotalWords: Int? = null,
         nowMs: Long = System.currentTimeMillis()
     ) {
-        if (activeBookHash == bookHash) return
+        if (activeBookHash == bookHash) {
+            if (bookEstimatedTotalWords != null) activeBookTotalWords = bookEstimatedTotalWords
+            if (fontLabel != null && activeFontLabel == null) activeFontLabel = fontLabel
+            return
+        }
         activeBookHash = bookHash
+        activeFontLabel = fontLabel
+        activeBookTotalWords = bookEstimatedTotalWords
         sessionStartMs = nowMs
         lastActivityMs = nowMs
         accumulatedActiveMs = 0L
         startProgression = currentProgression.coerceIn(0.0, 1.0)
         latestProgression = startProgression
+    }
+
+    @Synchronized
+    fun updateBookTotalWords(totalWords: Int) {
+        activeBookTotalWords = totalWords
+    }
+
+    /**
+     * When the user switches fonts mid-session, cleanly flushes the prior segment under the old
+     * font and starts a fresh segment under the new font so font WPM experiment logs stay pure.
+     */
+    suspend fun switchFontMidSession(
+        newFontLabel: String,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        val currentHash = synchronized(this) {
+            if (activeBookHash == null || activeFontLabel == newFontLabel) return
+            activeBookHash
+        } ?: return
+
+        val progSnapshot = synchronized(this) { latestProgression }
+        val wordsSnapshot = synchronized(this) { activeBookTotalWords }
+        finishAndPersistSession(nowMs = nowMs)
+        startSession(
+            bookHash = currentHash,
+            currentProgression = progSnapshot,
+            fontLabel = newFontLabel,
+            bookEstimatedTotalWords = wordsSnapshot,
+            nowMs = nowMs
+        )
     }
 
     @Synchronized
@@ -68,9 +109,17 @@ class ReadingPaceTracker(
                 val startMs = sessionStartMs
                 val startProg = startProgression
                 val endProg = latestProgression
+                val font = activeFontLabel
+                val totalWords = activeBookTotalWords
                 activeBookHash = null
 
                 if (duration >= 10_000L) {
+                    val deltaProg = (endProg - startProg).coerceAtLeast(0.0)
+                    val wordsRead = if (totalWords != null && totalWords > 0 && deltaProg > 0.0) {
+                        (deltaProg * totalWords).toInt().takeIf { it > 0 }
+                    } else {
+                        null
+                    }
                     ReadingSessionEntity(
                         bookHash = bookHash,
                         deviceId = deviceId,
@@ -80,6 +129,8 @@ class ReadingPaceTracker(
                         activeDurationMs = duration,
                         startProgression = startProg,
                         endProgression = endProg,
+                        fontFamily = font,
+                        estimatedWordsRead = wordsRead,
                         needsSync = true
                     )
                 } else {
@@ -92,27 +143,62 @@ class ReadingPaceTracker(
                 DiagnosticsLogger.log(
                     "INFO",
                     tag,
-                    "Logged session ${snapshot.activeDurationMs / 1000}s for ${snapshot.bookHash.take(8)} " +
-                        "(${"%.1f".format(snapshot.startProgression * 100)}% -> ${"%.1f".format(snapshot.endProgression * 100)}%)"
+                    "Logged session ${snapshot.activeDurationMs / 1000}s [${snapshot.fontFamily ?: "default"}] " +
+                        "words=${snapshot.estimatedWordsRead ?: 0} for ${snapshot.bookHash.take(8)}"
                 )
             }
         }
 
+    /**
+     * Estimates remaining reading time using cross-book Global WPM (normalised by book word length)
+     * whenever available, falling back to single-book progression rate.
+     */
     fun estimatePace(
-        sessions: List<ReadingSessionEntity>,
-        currentProgression: Double
+        bookSessions: List<ReadingSessionEntity>,
+        currentProgression: Double,
+        allSessions: List<ReadingSessionEntity> = bookSessions,
+        bookEstimatedTotalWords: Int? = null
     ): PaceEstimate {
-        val totalActiveMs = sessions.sumOf { it.activeDurationMs }
-        val totalMinutes = (totalActiveMs / 60_000.0).coerceAtLeast(0.001)
-        val totalDeltaProg = sessions.sumOf { s ->
+        val bookActiveMs = bookSessions.sumOf { it.activeDurationMs }
+        val remainingFraction = (1.0 - currentProgression).coerceIn(0.0, 1.0)
+
+        // 1. Cross-book WPM model (works from page 1 of any book once you have >= 30s of reading history!)
+        val wordBearingSessions = allSessions.filter {
+            (it.estimatedWordsRead ?: 0) in 10..25_000 && it.activeDurationMs >= 15_000L
+        }
+        val globalWordMs = wordBearingSessions.sumOf { it.activeDurationMs }
+        val globalWords = wordBearingSessions.sumOf { it.estimatedWordsRead ?: 0 }
+        val globalWpm = if (globalWordMs >= 30_000L && globalWords >= 40) {
+            (globalWords / (globalWordMs / 60_000.0)).coerceIn(60.0, 900.0)
+        } else {
+            null
+        }
+
+        if (globalWpm != null && bookEstimatedTotalWords != null && bookEstimatedTotalWords > 0) {
+            val remainingWords = remainingFraction * bookEstimatedTotalWords
+            val minsLeft = if (remainingWords > 1.0) {
+                (remainingWords / globalWpm).toInt().coerceAtLeast(1)
+            } else {
+                0
+            }
+            return PaceEstimate(
+                progressionPerMinute = globalWpm / bookEstimatedTotalWords.toDouble(),
+                estimatedWordsPerMinute = globalWpm.toInt(),
+                estimatedMinutesRemaining = if (remainingFraction > 0.0) minsLeft else null,
+                totalActiveMinutes = bookActiveMs / 60_000L
+            )
+        }
+
+        // 2. Fallback: single-book progression rate
+        val totalMinutes = (bookActiveMs / 60_000.0).coerceAtLeast(0.001)
+        val totalDeltaProg = bookSessions.sumOf { s ->
             (s.endProgression - s.startProgression).coerceAtLeast(0.0)
         }
-        val ratePerMin = if (totalActiveMs >= 30_000L && totalDeltaProg > 0.001) {
+        val ratePerMin = if (bookActiveMs >= 30_000L && totalDeltaProg > 0.001) {
             totalDeltaProg / totalMinutes
         } else {
             0.0
         }
-        val remainingFraction = (1.0 - currentProgression).coerceIn(0.0, 1.0)
         val minutesRemaining = if (ratePerMin > 0.00001 && remainingFraction > 0.0) {
             (remainingFraction / ratePerMin).toInt().coerceAtLeast(1)
         } else {
@@ -120,8 +206,9 @@ class ReadingPaceTracker(
         }
         return PaceEstimate(
             progressionPerMinute = ratePerMin,
+            estimatedWordsPerMinute = globalWpm?.toInt(),
             estimatedMinutesRemaining = minutesRemaining,
-            totalActiveMinutes = totalActiveMs / 60_000L
+            totalActiveMinutes = bookActiveMs / 60_000L
         )
     }
 }

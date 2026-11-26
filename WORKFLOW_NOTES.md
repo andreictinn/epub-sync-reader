@@ -54,6 +54,10 @@
    - *Observation:* My USB clean-up de-duplicated by exact hash *and* title match, but the in-app scanner only knows exact SHA-256. The whole-device scanner then re-indexed edition duplicates (and some genuinely new books from folders my script never searched), so Gist (319) no longer matches the laptop master (299).
    - *Rule:* Define the dedupe rule once, implement it in one place, and re-run an inventory diff after any change to a scanner.
 16. **Test Coverage Claims Need Checking Against the Tests:** `SyncMergeUnitTest` never calls `SyncEngine.syncNow`, so the most critical merge logic had no real test even though earlier summaries called sync "unit-tested". Add a real engine test (fake DAO + in-memory adapter) before relying on sync for more data.
+17. **Explicit Room Schema Migrations + Readium Custom Typography Gotchas (`v0.3.0`):**
+    - *Database Safety:* Never rely on `fallbackToDestructiveMigration()` once real reading sessions exist on devices. Writing an explicit `MIGRATION_1_2` (`ALTER TABLE` for nullable columns + `CREATE TABLE IF NOT EXISTS reader_annotations`) with Room KSP schema JSON export (`schemas/.../2.json`) upgrades installed devices in place without losing local state.
+    - *Readium `@font-face` Rule:* Bundling open SIL OFL fonts (`Literata`, `Atkinson Hyperlegible`) in `assets/fonts/*` requires both `EpubNavigatorFragment.Configuration(servedAssets = listOf("fonts/*"))` *and* setting `publisherStyles = false` on `EpubPreferences` whenever a custom `fontFamily` is active; otherwise publisher CSS overrides the user's chosen font.
+    - *Individuated Font Experiment:* Because research shows ~35% WPM spread across fonts per individual with poor self-prediction, splitting reading sessions cleanly on mid-session font changes (`switchFontMidSession`) lets the app measure actual per-font WPM from normal reading rather than guessing.
 
 ---
 

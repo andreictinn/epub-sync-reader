@@ -1,9 +1,11 @@
 package com.andrei.epubsync.sync
 
+import com.andrei.epubsync.data.db.AnnotationEntity
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.LibraryDao
 import com.andrei.epubsync.data.db.ReadingPositionEntity
 import com.andrei.epubsync.data.db.ReadingSessionEntity
+import com.andrei.epubsync.data.model.AnnotationSyncPayload
 import com.andrei.epubsync.data.model.BookSyncPayload
 import com.andrei.epubsync.data.model.ReadingPositionPayload
 import com.andrei.epubsync.data.model.ReadingSessionPayload
@@ -69,7 +71,7 @@ class SyncEngine(
 
             val now = System.currentTimeMillis()
 
-            // 0. Union deleted-book tombstones so pruned duplicates never resurrect across devices
+            // 0. Union deleted-book tombstones
             val localTombstones = prefsStore.getTombstoneBookHashes()
             val remoteTombstones = remoteBundle?.deletedBookHashes.orEmpty().toSet()
             val allTombstones = LinkedHashSet<String>().apply {
@@ -102,6 +104,7 @@ class SyncEngine(
                         localUri = null,
                         coverCachePath = null,
                         fileSizeBytes = rBook.fileSizeBytes,
+                        estimatedTotalWords = rBook.estimatedTotalWords,
                         isFinished = rBook.isFinished,
                         startedAtEpochMs = rBook.startedAtEpochMs,
                         finishedAtEpochMs = rBook.finishedAtEpochMs,
@@ -129,6 +132,7 @@ class SyncEngine(
                     val merged = local.copy(
                         title = nextTitle,
                         author = nextAuthor,
+                        estimatedTotalWords = local.estimatedTotalWords ?: rBook.estimatedTotalWords,
                         startedAtEpochMs = earliestStart,
                         isFinished = if (remoteNewer) rBook.isFinished else local.isFinished,
                         finishedAtEpochMs = if (remoteNewer) rBook.finishedAtEpochMs else local.finishedAtEpochMs,
@@ -181,6 +185,8 @@ class SyncEngine(
                         activeDurationMs = rSess.activeDurationMs,
                         startProgression = rSess.startProgression,
                         endProgression = rSess.endProgression,
+                        fontFamily = rSess.fontFamily,
+                        estimatedWordsRead = rSess.estimatedWordsRead,
                         needsSync = false
                     )
                     libraryDao.insertSession(entity)
@@ -189,18 +195,48 @@ class SyncEngine(
                 }
             }
 
-            // 4. Determine whether remote Gist needs an updated push
+            // 4. Merge Bookmarks & Highlights (last-write-wins per annotationId, honoring soft-deletes)
+            val localAnnsById = libraryDao.getAllAnnotations().associateBy { it.annotationId }.toMutableMap()
+            for (rAnn in remoteBundle?.annotations.orEmpty()) {
+                if (rAnn.bookHash in allTombstones) continue
+                val local = localAnnsById[rAnn.annotationId]
+                if (local == null || rAnn.updatedAtEpochMs > local.updatedAtEpochMs) {
+                    val entity = AnnotationEntity(
+                        annotationId = rAnn.annotationId,
+                        bookHash = rAnn.bookHash,
+                        kind = rAnn.kind,
+                        locatorJson = rAnn.locatorJson,
+                        progression = rAnn.progression.coerceIn(0.0, 1.0),
+                        chapterTitle = rAnn.chapterTitle,
+                        selectedText = rAnn.selectedText,
+                        note = rAnn.note,
+                        colorHex = rAnn.colorHex,
+                        createdAtEpochMs = rAnn.createdAtEpochMs,
+                        updatedAtEpochMs = rAnn.updatedAtEpochMs,
+                        sourceDeviceLabel = rAnn.sourceDeviceLabel,
+                        isDeleted = rAnn.isDeleted,
+                        needsSync = false
+                    )
+                    libraryDao.upsertAnnotation(entity)
+                    localAnnsById[rAnn.annotationId] = entity
+                }
+            }
+
+            // 5. Determine whether remote Gist needs an updated push
             val allBooks = libraryDao.getAllBooks()
             val allPositions = libraryDao.getAllPositions()
             val allSessions = libraryDao.getAllSessions()
+            val allAnnotations = libraryDao.getAllAnnotations()
 
             val hasLocalDirty = allBooks.any { it.needsSync } ||
                 allPositions.any { it.needsSync } ||
-                allSessions.any { it.needsSync }
+                allSessions.any { it.needsSync } ||
+                allAnnotations.any { it.needsSync }
 
             val remoteBookCount = remoteBundle?.books?.size ?: 0
             val remotePosCount = remoteBundle?.positions?.size ?: 0
             val remoteSessCount = remoteBundle?.sessions?.size ?: 0
+            val remoteAnnCount = remoteBundle?.annotations?.size ?: 0
             val remoteSchemaOlder = (remoteBundle?.schemaVersion ?: 0) < SyncBundlePayload.CURRENT_SCHEMA_VERSION
             val remoteHadTombstonedActive = remoteBundle?.books.orEmpty().any { it.bookHash in allTombstones } ||
                 (allTombstones.size > remoteTombstones.size)
@@ -212,14 +248,15 @@ class SyncEngine(
                 remoteHadTombstonedActive ||
                 allBooks.size > remoteBookCount ||
                 allPositions.size > remotePosCount ||
-                allSessions.size > remoteSessCount
+                allSessions.size > remoteSessCount ||
+                allAnnotations.size > remoteAnnCount
 
             var pushed = false
             if (shouldPush) {
-                // Re-read latest tombstones from prefsStore right before encoding in case scanner added any concurrently
                 allTombstones.addAll(prefsStore.getTombstoneBookHashes())
                 val filteredBooks = allBooks.filter { it.bookHash !in allTombstones }
                 val filteredPositions = allPositions.filter { it.bookHash !in allTombstones }
+                val filteredAnnotations = allAnnotations.filter { it.bookHash !in allTombstones }
 
                 val mergedBundle = SyncBundlePayload(
                     schemaVersion = SyncBundlePayload.CURRENT_SCHEMA_VERSION,
@@ -234,6 +271,7 @@ class SyncEngine(
                                 title = b.title,
                                 author = b.author,
                                 fileSizeBytes = b.fileSizeBytes,
+                                estimatedTotalWords = b.estimatedTotalWords,
                                 isFinished = b.isFinished,
                                 startedAtEpochMs = b.startedAtEpochMs,
                                 finishedAtEpochMs = b.finishedAtEpochMs,
@@ -267,7 +305,28 @@ class SyncEngine(
                                 endedAtEpochMs = s.endedAtEpochMs,
                                 activeDurationMs = s.activeDurationMs,
                                 startProgression = s.startProgression,
-                                endProgression = s.endProgression
+                                endProgression = s.endProgression,
+                                fontFamily = s.fontFamily,
+                                estimatedWordsRead = s.estimatedWordsRead
+                            )
+                        },
+                    annotations = filteredAnnotations
+                        .sortedByDescending { it.updatedAtEpochMs }
+                        .map { a ->
+                            AnnotationSyncPayload(
+                                annotationId = a.annotationId,
+                                bookHash = a.bookHash,
+                                kind = a.kind,
+                                locatorJson = a.locatorJson,
+                                progression = a.progression,
+                                chapterTitle = a.chapterTitle,
+                                selectedText = a.selectedText,
+                                note = a.note,
+                                colorHex = a.colorHex,
+                                createdAtEpochMs = a.createdAtEpochMs,
+                                updatedAtEpochMs = a.updatedAtEpochMs,
+                                sourceDeviceLabel = a.sourceDeviceLabel,
+                                isDeleted = a.isDeleted
                             )
                         },
                     deletedBookHashes = allTombstones.sorted()
@@ -292,6 +351,10 @@ class SyncEngine(
                 val dirtySessionIds = allSessions.filter { it.needsSync }.map { it.sessionId }
                 if (dirtySessionIds.isNotEmpty()) {
                     libraryDao.markSessionsSynced(dirtySessionIds)
+                }
+                val dirtyAnnIds = filteredAnnotations.filter { it.needsSync }.map { it.annotationId }
+                if (dirtyAnnIds.isNotEmpty()) {
+                    libraryDao.markAnnotationsSynced(dirtyAnnIds)
                 }
             }
 

@@ -34,6 +34,21 @@ interface LibraryDao {
     @Query("UPDATE books SET coverCachePath = :coverCachePath WHERE bookHash = :bookHash")
     suspend fun updateCoverCachePath(bookHash: String, coverCachePath: String)
 
+    @Query(
+        """
+        UPDATE books
+        SET estimatedTotalWords = :estimatedTotalWords,
+            updatedAtEpochMs = :updatedAtEpochMs,
+            needsSync = 1
+        WHERE bookHash = :bookHash
+        """
+    )
+    suspend fun updateEstimatedTotalWords(
+        bookHash: String,
+        estimatedTotalWords: Int,
+        updatedAtEpochMs: Long
+    )
+
     @Query("UPDATE books SET needsSync = 0 WHERE bookHash IN (:bookHashes)")
     suspend fun markBooksSynced(bookHashes: List<String>)
 
@@ -106,6 +121,21 @@ interface LibraryDao {
 
     @Query("UPDATE reading_sessions SET needsSync = 0 WHERE sessionId IN (:sessionIds)")
     suspend fun markSessionsSynced(sessionIds: List<String>)
+
+    @Query("SELECT * FROM reader_annotations WHERE bookHash = :bookHash AND isDeleted = 0 ORDER BY progression ASC, createdAtEpochMs ASC")
+    fun observeActiveAnnotationsForBook(bookHash: String): Flow<List<AnnotationEntity>>
+
+    @Query("SELECT * FROM reader_annotations")
+    suspend fun getAllAnnotations(): List<AnnotationEntity>
+
+    @Upsert
+    suspend fun upsertAnnotation(annotation: AnnotationEntity)
+
+    @Query("UPDATE reader_annotations SET isDeleted = 1, updatedAtEpochMs = :updatedAtEpochMs, needsSync = 1 WHERE annotationId = :annotationId")
+    suspend fun softDeleteAnnotation(annotationId: String, updatedAtEpochMs: Long)
+
+    @Query("UPDATE reader_annotations SET needsSync = 0 WHERE annotationId IN (:annotationIds)")
+    suspend fun markAnnotationsSynced(annotationIds: List<String>)
 
     @Query("SELECT * FROM file_fingerprint_cache WHERE uriString = :uriString LIMIT 1")
     suspend fun getCachedFingerprint(uriString: String): FileFingerprintCacheEntity?

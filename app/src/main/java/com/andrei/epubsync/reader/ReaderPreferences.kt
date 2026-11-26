@@ -47,15 +47,29 @@ enum class ReaderTheme(
 }
 
 enum class ReadingLayoutMode(val label: String) {
-    PAGINATED("Paged"),
-    SCROLL("Scroll")
+    SCROLL("Scroll"),
+    PAGINATED("Paged")
+}
+
+enum class ReaderFontChoice(
+    val label: String,
+    val cssFamilyName: String?
+) {
+    LITERATA("Literata", "Literata"),
+    ATKINSON("Atkinson", "Atkinson Hyperlegible"),
+    SERIF("Serif", "serif"),
+    SANS("Roboto Sans", "sans-serif"),
+    PUBLISHER("Book Default", null)
 }
 
 @Serializable
 data class ReaderPrefsState(
     val theme: ReaderTheme = ReaderTheme.LIGHT,
-    val layoutMode: ReadingLayoutMode = ReadingLayoutMode.PAGINATED,
-    val fontSize: Double = 1.0
+    val layoutMode: ReadingLayoutMode = ReadingLayoutMode.SCROLL,
+    val fontChoice: ReaderFontChoice = ReaderFontChoice.LITERATA,
+    val fontSize: Double = 1.0,
+    val keepScreenOn: Boolean = true,
+    val customBrightness: Float = -1f
 )
 
 class ReaderPrefsStore(context: Context) {
@@ -63,15 +77,23 @@ class ReaderPrefsStore(context: Context) {
 
     fun load(): ReaderPrefsState {
         val themeName = prefs.getString("theme", ReaderTheme.LIGHT.name) ?: ReaderTheme.LIGHT.name
-        val modeName = prefs.getString("layout_mode", ReadingLayoutMode.PAGINATED.name)
-            ?: ReadingLayoutMode.PAGINATED.name
+        val modeName = prefs.getString("layout_mode", ReadingLayoutMode.SCROLL.name)
+            ?: ReadingLayoutMode.SCROLL.name
+        val fontName = prefs.getString("font_choice", ReaderFontChoice.LITERATA.name)
+            ?: ReaderFontChoice.LITERATA.name
         val fontSize = prefs.getFloat("font_size", 1.0f).toDouble().coerceIn(0.75, 2.0)
+        val keepAwake = prefs.getBoolean("keep_screen_on", true)
+        val brightness = prefs.getFloat("custom_brightness", -1f)
 
         return ReaderPrefsState(
             theme = runCatching { ReaderTheme.valueOf(themeName) }.getOrDefault(ReaderTheme.LIGHT),
             layoutMode = runCatching { ReadingLayoutMode.valueOf(modeName) }
-                .getOrDefault(ReadingLayoutMode.PAGINATED),
-            fontSize = fontSize
+                .getOrDefault(ReadingLayoutMode.SCROLL),
+            fontChoice = runCatching { ReaderFontChoice.valueOf(fontName) }
+                .getOrDefault(ReaderFontChoice.LITERATA),
+            fontSize = fontSize,
+            keepScreenOn = keepAwake,
+            customBrightness = if (brightness < 0f) -1f else brightness.coerceIn(0.04f, 1.0f)
         )
     }
 
@@ -79,7 +101,10 @@ class ReaderPrefsStore(context: Context) {
         prefs.edit()
             .putString("theme", state.theme.name)
             .putString("layout_mode", state.layoutMode.name)
+            .putString("font_choice", state.fontChoice.name)
             .putFloat("font_size", state.fontSize.toFloat())
+            .putBoolean("keep_screen_on", state.keepScreenOn)
+            .putFloat("custom_brightness", state.customBrightness)
             .apply()
     }
 }

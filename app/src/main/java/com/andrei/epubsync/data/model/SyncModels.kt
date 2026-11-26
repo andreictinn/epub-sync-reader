@@ -8,6 +8,7 @@ data class BookSyncPayload(
     val title: String,
     val author: String? = null,
     val fileSizeBytes: Long? = null,
+    val estimatedTotalWords: Int? = null,
     val isFinished: Boolean = false,
     val startedAtEpochMs: Long? = null,
     val finishedAtEpochMs: Long? = null,
@@ -37,7 +38,26 @@ data class ReadingSessionPayload(
     val endedAtEpochMs: Long,
     val activeDurationMs: Long,
     val startProgression: Double,
-    val endProgression: Double
+    val endProgression: Double,
+    val fontFamily: String? = null,
+    val estimatedWordsRead: Int? = null
+)
+
+@Serializable
+data class AnnotationSyncPayload(
+    val annotationId: String,
+    val bookHash: String,
+    val kind: String,
+    val locatorJson: String,
+    val progression: Double,
+    val chapterTitle: String? = null,
+    val selectedText: String? = null,
+    val note: String? = null,
+    val colorHex: String = "#FFE082",
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long,
+    val sourceDeviceLabel: String,
+    val isDeleted: Boolean = false
 )
 
 @Serializable
@@ -49,10 +69,11 @@ data class SyncBundlePayload(
     val books: List<BookSyncPayload> = emptyList(),
     val positions: List<ReadingPositionPayload> = emptyList(),
     val sessions: List<ReadingSessionPayload> = emptyList(),
+    val annotations: List<AnnotationSyncPayload> = emptyList(),
     val deletedBookHashes: List<String> = emptyList()
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 2
+        const val CURRENT_SCHEMA_VERSION = 3
     }
 }
 

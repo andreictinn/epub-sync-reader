@@ -21,6 +21,7 @@ data class BookEntity(
     val localUri: String? = null,
     val coverCachePath: String? = null,
     val fileSizeBytes: Long? = null,
+    val estimatedTotalWords: Int? = null,
     val isFinished: Boolean = false,
     val startedAtEpochMs: Long? = null,
     val finishedAtEpochMs: Long? = null,

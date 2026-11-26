@@ -126,9 +126,9 @@ fun InsightsScreen(
                         modifier = Modifier.weight(1f)
                     )
                     KpiCard(
-                        title = "Books Finished",
-                        value = "${metrics.totalFinishedBooks}",
-                        subtitle = "This year: ${metrics.currentYearFinishedBooks}",
+                        title = "Reading Pace",
+                        value = metrics.globalAverageWpm?.let { "$it WPM" } ?: "—",
+                        subtitle = "Finished: ${metrics.totalFinishedBooks} (${metrics.currentYearFinishedBooks} this yr)",
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -152,6 +152,55 @@ fun InsightsScreen(
                         subtitle = "${metrics.deviceSplits.size} synced device(s)",
                         modifier = Modifier.weight(1f)
                     )
+                }
+            }
+
+            // Font Speed Experiment Card (Wallace et al. Individuated Typography)
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Font Speed Experiment (WPM)", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "Aim for ~3 sessions of 15+ min per font at the same font size & scroll mode to spot your fastest typeface.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (metrics.fontStats.isEmpty()) {
+                            Text(
+                                text = "Read for 30+ active seconds in Literata, Atkinson, Serif, or Sans to populate WPM benchmarks.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            val topWpm = metrics.fontStats.maxOf { it.wordsPerMinute }.coerceAtLeast(1)
+                            metrics.fontStats.forEach { fs ->
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "${fs.fontLabel} (${fs.sessionCount} sess, ${fs.activeMinutes}m)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Text(
+                                            text = "${fs.wordsPerMinute} WPM",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { (fs.wordsPerMinute.toFloat() / topWpm.toFloat()).coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -214,6 +263,7 @@ fun InsightsScreen(
                     } else {
                         "${durationSec}s"
                     }
+                    val fontBadge = session.fontFamily?.let { " • $it" } ?: ""
                     Card(
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -236,7 +286,7 @@ fun InsightsScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${dateFormatter.format(Instant.ofEpochMilli(session.startedAtEpochMs))}  •  ${session.deviceLabel}",
+                                    text = "${dateFormatter.format(Instant.ofEpochMilli(session.startedAtEpochMs))} • ${session.deviceLabel}$fontBadge",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

@@ -1,5 +1,6 @@
 package com.andrei.epubsync
 
+import com.andrei.epubsync.data.db.AnnotationEntity
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.FileFingerprintCacheEntity
 import com.andrei.epubsync.data.db.LibraryDao
@@ -219,6 +220,110 @@ class SyncMergeUnitTest {
         assertEquals(listOf("keep-this-tombstone"), adapter.stored!!.deletedBookHashes)
     }
 
+    @Test
+    fun `syncNow merges cross-device highlights, bookmarks, and soft-deletes while preserving font WPM fields`() = runTest {
+        val dao = FakeSyncDao()
+        dao.upsertAnnotation(
+            AnnotationEntity(
+                annotationId = "hl-local-1",
+                bookHash = "stormlight-1",
+                kind = AnnotationEntity.KIND_HIGHLIGHT,
+                locatorJson = """{"href":"ch1.xhtml"}""",
+                progression = 0.12,
+                selectedText = "Journey before destination.",
+                colorHex = "#FFF59D",
+                sourceDeviceLabel = "Google Pixel 11 Pro",
+                createdAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_000L,
+                isDeleted = false,
+                needsSync = true
+            )
+        )
+        dao.upsertAnnotation(
+            AnnotationEntity(
+                annotationId = "bm-deleted-remotely",
+                bookHash = "stormlight-1",
+                kind = AnnotationEntity.KIND_BOOKMARK,
+                locatorJson = """{"href":"ch2.xhtml"}""",
+                progression = 0.25,
+                sourceDeviceLabel = "Google Pixel 11 Pro",
+                createdAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_000L,
+                isDeleted = false,
+                needsSync = false
+            )
+        )
+
+        val remote = SyncBundlePayload(
+            schemaVersion = SyncBundlePayload.CURRENT_SCHEMA_VERSION,
+            exportedAtEpochMs = 4_000L,
+            exportedByDeviceId = "fire-max-11",
+            exportedByDeviceLabel = "Amazon Fire Max 11",
+            sessions = listOf(
+                ReadingSessionPayload(
+                    sessionId = "sess-font-1",
+                    bookHash = "stormlight-1",
+                    deviceId = "fire-max-11",
+                    deviceLabel = "Amazon Fire Max 11",
+                    startedAtEpochMs = 2_000L,
+                    endedAtEpochMs = 3_800L,
+                    activeDurationMs = 1_800_000L,
+                    startProgression = 0.10,
+                    endProgression = 0.18,
+                    fontFamily = "Literata",
+                    estimatedWordsRead = 8_400
+                )
+            ),
+            annotations = listOf(
+                com.andrei.epubsync.data.model.AnnotationSyncPayload(
+                    annotationId = "bm-deleted-remotely",
+                    bookHash = "stormlight-1",
+                    kind = AnnotationEntity.KIND_BOOKMARK,
+                    locatorJson = """{"href":"ch2.xhtml"}""",
+                    progression = 0.25,
+                    sourceDeviceLabel = "Google Pixel 11 Pro",
+                    createdAtEpochMs = 1_000L,
+                    updatedAtEpochMs = 3_500L,
+                    isDeleted = true
+                ),
+                com.andrei.epubsync.data.model.AnnotationSyncPayload(
+                    annotationId = "bm-fire-new",
+                    bookHash = "stormlight-1",
+                    kind = AnnotationEntity.KIND_BOOKMARK,
+                    locatorJson = """{"href":"ch5.xhtml"}""",
+                    progression = 0.44,
+                    sourceDeviceLabel = "Amazon Fire Max 11",
+                    createdAtEpochMs = 3_600L,
+                    updatedAtEpochMs = 3_600L,
+                    isDeleted = false
+                )
+            )
+        )
+
+        val adapter = InMemoryGistAdapter(initial = remote)
+        val engine = SyncEngine(
+            libraryDao = dao,
+            adapter = adapter,
+            prefsStore = FakeSyncStateStore(),
+            localDeviceId = "pixel-11-pro",
+            localDeviceLabel = "Google Pixel 11 Pro"
+        )
+
+        val res = engine.syncNow()
+        assertTrue(res is SyncResult.Success)
+
+        val allAnnotations = dao.getAllAnnotations().associateBy { it.annotationId }
+        assertEquals(3, allAnnotations.size)
+        assertFalse(allAnnotations["hl-local-1"]!!.isDeleted)
+        assertTrue(allAnnotations["bm-deleted-remotely"]!!.isDeleted)
+        assertFalse(allAnnotations["bm-fire-new"]!!.isDeleted)
+
+        val syncedSession = dao.getAllSessions().single()
+        assertEquals("Literata", syncedSession.fontFamily)
+        assertEquals(8_400, syncedSession.estimatedWordsRead)
+        assertEquals(3, adapter.stored!!.annotations.size)
+    }
+
     private class FakeSyncStateStore : SyncStateStore {
         private val _state = MutableStateFlow(SyncConfigState(gistId = "g1", githubToken = "t1"))
         override val state: StateFlow<SyncConfigState> = _state
@@ -259,6 +364,7 @@ class SyncMergeUnitTest {
         override suspend fun deletePositionsByHashes(bookHashes: List<String>) { bookHashes.forEach { positions.remove(it) } }
         override suspend fun getPendingSyncBooks(): List<BookEntity> = books.values.filter { it.needsSync }
         override suspend fun updateCoverCachePath(bookHash: String, coverCachePath: String) {}
+        override suspend fun updateEstimatedTotalWords(bookHash: String, estimatedTotalWords: Int, updatedAtEpochMs: Long) {}
         override suspend fun markBooksSynced(bookHashes: List<String>) {
             bookHashes.forEach { h -> books[h]?.let { books[h] = it.copy(needsSync = false) } }
         }
@@ -288,6 +394,17 @@ class SyncMergeUnitTest {
         override suspend fun getPendingSyncSessions(): List<ReadingSessionEntity> = sessions.values.filter { it.needsSync }
         override suspend fun markSessionsSynced(sessionIds: List<String>) {
             sessionIds.forEach { id -> sessions[id]?.let { sessions[id] = it.copy(needsSync = false) } }
+        }
+        private val annotations = LinkedHashMap<String, AnnotationEntity>()
+        override fun observeActiveAnnotationsForBook(bookHash: String): Flow<List<AnnotationEntity>> =
+            MutableStateFlow(annotations.values.filter { it.bookHash == bookHash && !it.isDeleted })
+        override suspend fun getAllAnnotations(): List<AnnotationEntity> = annotations.values.toList()
+        override suspend fun upsertAnnotation(annotation: AnnotationEntity) { annotations[annotation.annotationId] = annotation }
+        override suspend fun softDeleteAnnotation(annotationId: String, updatedAtEpochMs: Long) {
+            annotations[annotationId]?.let { annotations[annotationId] = it.copy(isDeleted = true, updatedAtEpochMs = updatedAtEpochMs) }
+        }
+        override suspend fun markAnnotationsSynced(annotationIds: List<String>) {
+            annotationIds.forEach { id -> annotations[id]?.let { annotations[id] = it.copy(needsSync = false) } }
         }
         override suspend fun getCachedFingerprint(uriString: String): FileFingerprintCacheEntity? = null
         override suspend fun upsertCachedFingerprint(entry: FileFingerprintCacheEntity) {}

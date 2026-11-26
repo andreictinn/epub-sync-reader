@@ -1,6 +1,7 @@
 package com.andrei.epubsync
 
 import com.andrei.epubsync.analytics.ReadingPaceTracker
+import com.andrei.epubsync.data.db.AnnotationEntity
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.FileFingerprintCacheEntity
 import com.andrei.epubsync.data.db.LibraryDao
@@ -59,6 +60,7 @@ class PaceTrackerUnitTest {
         override suspend fun deletePositionsByHashes(bookHashes: List<String>) {}
         override suspend fun getPendingSyncBooks(): List<BookEntity> = emptyList()
         override suspend fun updateCoverCachePath(bookHash: String, coverCachePath: String) {}
+        override suspend fun updateEstimatedTotalWords(bookHash: String, estimatedTotalWords: Int, updatedAtEpochMs: Long) {}
         override suspend fun markBooksSynced(bookHashes: List<String>) {}
         override suspend fun updateFinishedStatus(
             bookHash: String,
@@ -88,6 +90,11 @@ class PaceTrackerUnitTest {
         override suspend fun getSessionsForBook(bookHash: String): List<ReadingSessionEntity> = sessions
         override suspend fun getPendingSyncSessions(): List<ReadingSessionEntity> = sessions
         override suspend fun markSessionsSynced(sessionIds: List<String>) {}
+        override fun observeActiveAnnotationsForBook(bookHash: String): Flow<List<AnnotationEntity>> = MutableStateFlow(emptyList())
+        override suspend fun getAllAnnotations(): List<AnnotationEntity> = emptyList()
+        override suspend fun upsertAnnotation(annotation: AnnotationEntity) {}
+        override suspend fun softDeleteAnnotation(annotationId: String, updatedAtEpochMs: Long) {}
+        override suspend fun markAnnotationsSynced(annotationIds: List<String>) {}
         override suspend fun getCachedFingerprint(uriString: String): FileFingerprintCacheEntity? = null
         override suspend fun upsertCachedFingerprint(entry: FileFingerprintCacheEntity) {}
     }

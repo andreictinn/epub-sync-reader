@@ -23,5 +23,7 @@ data class ReadingSessionEntity(
     val activeDurationMs: Long,
     val startProgression: Double,
     val endProgression: Double,
+    val fontFamily: String? = null,
+    val estimatedWordsRead: Int? = null,
     val needsSync: Boolean = true
 )

@@ -67,8 +67,8 @@ def main() -> None:
     with sessions_csv.open("w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow([
-            "session_id", "book_title", "author", "device_label",
-            "started_utc", "active_minutes", "start_pct", "end_pct"
+            "session_id", "book_title", "author", "device_label", "font_family",
+            "started_utc", "active_minutes", "estimated_words", "start_pct", "end_pct"
         ])
         for s in bundle.get("sessions", []):
             b = books_by_hash.get(s["bookHash"], {})
@@ -81,8 +81,10 @@ def main() -> None:
                 b.get("title", s["bookHash"][:8]),
                 b.get("author", ""),
                 s.get("deviceLabel", ""),
+                s.get("fontFamily", ""),
                 started_iso,
                 active_mins,
+                s.get("estimatedWordsRead", ""),
                 round(s["startProgression"] * 100.0, 2),
                 round(s["endProgression"] * 100.0, 2),
             ])
