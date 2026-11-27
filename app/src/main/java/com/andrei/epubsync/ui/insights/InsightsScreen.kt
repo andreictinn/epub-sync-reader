@@ -3,9 +3,12 @@ package com.andrei.epubsync.ui.insights
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Search
@@ -54,6 +58,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -75,6 +80,8 @@ import com.andrei.epubsync.data.model.BookGenres
 import com.andrei.epubsync.data.model.genreList
 import com.andrei.epubsync.reader.ReaderTheme
 import com.andrei.epubsync.ui.library.BookOrganizeSheet
+import com.andrei.epubsync.ui.theme.MetallicGoldBorderBrush
+import com.andrei.epubsync.ui.theme.MetallicGoldBrush
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -597,8 +604,9 @@ private fun ReaderProfileCard(
     val profile = gamification.profile
     val b = profile.breakdown
     Card(
+        border = BorderStroke(1.2.dp, MetallicGoldBorderBrush),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -631,10 +639,21 @@ private fun ReaderProfileCard(
                 }
             }
 
-            LinearProgressIndicator(
-                progress = { profile.progressFraction },
-                modifier = Modifier.fillMaxWidth()
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(profile.progressFraction.coerceIn(0f, 1f))
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(MetallicGoldBrush)
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -643,7 +662,7 @@ private fun ReaderProfileCard(
                 Text(
                     text = "${profile.xpIntoCurrentLevel} / ${profile.xpNeededForNextLevel} XP to Level ${profile.level + 1}",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = MaterialTheme.colorScheme.secondary,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
@@ -755,7 +774,13 @@ private fun GenreMasterySectionCard(
 
 @Composable
 private fun TieredAchievementCard(badge: TieredAchievement) {
+    val hasMetallicBorder = badge.unlocked && (badge.isCombo || badge.currentTier >= 3)
     Card(
+        border = if (hasMetallicBorder) {
+            BorderStroke(1.dp, MetallicGoldBorderBrush)
+        } else {
+            null
+        },
         colors = CardDefaults.cardColors(
             containerColor = if (badge.unlocked) {
                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
@@ -769,13 +794,21 @@ private fun TieredAchievementCard(badge: TieredAchievement) {
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                AchievementPixelBadge(
+                    achievementId = badge.id,
+                    tier = badge.currentTier,
+                    isCombo = badge.isCombo,
+                    unlocked = badge.unlocked,
+                    modifier = Modifier.size(52.dp)
+                )
+
                 Column(modifier = Modifier.weight(1f)) {
                     val tierSuffix = when {
                         badge.isCombo -> if (badge.unlocked) " ★ Combo" else " • Combo"
@@ -797,9 +830,8 @@ private fun TieredAchievementCard(badge: TieredAchievement) {
                     Text(
                         text = "+${badge.xpAwarded} XP",
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(start = 8.dp)
+                        color = MaterialTheme.colorScheme.secondary,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
@@ -811,10 +843,21 @@ private fun TieredAchievementCard(badge: TieredAchievement) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            LinearProgressIndicator(
-                progress = { badge.progressFraction },
-                modifier = Modifier.fillMaxWidth()
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(badge.progressFraction.coerceIn(0f, 1f))
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(MetallicGoldBrush)
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -828,6 +871,7 @@ private fun TieredAchievementCard(badge: TieredAchievement) {
                 Text(
                     text = badge.progressLabel,
                     style = MaterialTheme.typography.labelSmall,
+                    color = if (badge.unlocked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = FontWeight.Medium
                 )
             }

@@ -34,6 +34,7 @@ import com.andrei.epubsync.ui.insights.InsightsScreen
 import com.andrei.epubsync.ui.library.LibraryScreen
 import com.andrei.epubsync.ui.library.LibraryViewModel
 import com.andrei.epubsync.ui.reader.ReaderScreen
+import com.andrei.epubsync.ui.theme.EpubSyncTheme
 
 private sealed interface AppRoute {
     data object Library : AppRoute
@@ -52,7 +53,7 @@ class MainActivity : FragmentActivity() {
         maybeApplyDebugProvisioningIntent(intent, container)
 
         setContent {
-            MaterialTheme {
+            EpubSyncTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     EpubSyncApp(container = container)
                 }

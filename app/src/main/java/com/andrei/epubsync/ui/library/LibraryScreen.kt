@@ -8,8 +8,10 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +56,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -85,6 +88,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -92,11 +96,17 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.andrei.epubsync.R
 import com.andrei.epubsync.analytics.CelebrationBanner
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.model.BookGenres
 import com.andrei.epubsync.data.model.genreList
 import com.andrei.epubsync.data.scanner.EpubCoverCache
+import com.andrei.epubsync.ui.theme.AntiqueGold
+import com.andrei.epubsync.ui.theme.ForestDeep
+import com.andrei.epubsync.ui.theme.MetallicGoldBorderBrush
+import com.andrei.epubsync.ui.theme.MetallicGoldBrush
+import com.andrei.epubsync.ui.theme.ParchmentCream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -234,16 +244,40 @@ fun LibraryScreen(
             } else {
                 TopAppBar(
                     title = {
-                        Column {
-                            Text("Library (${state.items.size})")
-                            if (isSyncConfigured) {
-                                Text(
-                                    text = if (isSyncing) "Syncing with GitHub Gist..." else syncSummary,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(ForestDeep)
+                                    .border(
+                                        width = 1.2.dp,
+                                        brush = MetallicGoldBorderBrush,
+                                        shape = RoundedCornerShape(8.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_launcher_monochrome),
+                                    contentDescription = null,
+                                    tint = AntiqueGold,
+                                    modifier = Modifier.size(34.dp)
                                 )
+                            }
+                            Column {
+                                Text("Library (${state.items.size})")
+                                if (isSyncConfigured) {
+                                    Text(
+                                        text = if (isSyncing) "Syncing with GitHub Gist..." else syncSummary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     },
@@ -270,7 +304,7 @@ fun LibraryScreen(
                                 },
                                 contentDescription = "Cloud Sync",
                                 tint = if (isSyncConfigured) {
-                                    MaterialTheme.colorScheme.primary
+                                    MaterialTheme.colorScheme.secondary
                                 } else {
                                     MaterialTheme.colorScheme.outline
                                 }
@@ -307,13 +341,18 @@ fun LibraryScreen(
                 .padding(horizontal = 16.dp)
         ) {
             if (state.isScanning || isSyncing) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                LinearProgressIndicator(
+                    color = MaterialTheme.colorScheme.secondary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Spacer(Modifier.height(8.dp))
             }
 
             celebrationBanner?.let { banner ->
                 Card(
                     onClick = onOpenCelebration,
+                    border = BorderStroke(1.2.dp, MetallicGoldBorderBrush),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.primaryContainer
                     ),
@@ -333,7 +372,7 @@ fun LibraryScreen(
                                 text = "✨ ${banner.headline}",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                color = MaterialTheme.colorScheme.secondary
                             )
                             Text(
                                 text = banner.detail,
@@ -435,10 +474,21 @@ fun LibraryScreen(
                         ShelfFilter.UNREAD -> state.counts.unread
                         ShelfFilter.FINISHED -> state.counts.finished
                     }
+                    val isChipSelected = state.activeFilter == filter
                     FilterChip(
-                        selected = state.activeFilter == filter,
+                        selected = isChipSelected,
                         onClick = { viewModel.onFilterSelected(filter) },
-                        label = { Text("${filter.label} ($count)") }
+                        label = { Text("${filter.label} ($count)") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.secondary
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = isChipSelected,
+                            selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.75f),
+                            selectedBorderWidth = 1.dp
+                        )
                     )
                 }
 
@@ -743,12 +793,25 @@ private fun BookCard(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    Text(
-                        text = book.title.take(2).uppercase(),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(ForestDeep)
+                            .padding(4.dp)
+                            .border(
+                                width = 1.dp,
+                                brush = MetallicGoldBorderBrush,
+                                shape = RoundedCornerShape(4.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = book.title.take(2).uppercase(),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = ParchmentCream
+                        )
+                    }
                 }
             }
 
@@ -803,7 +866,7 @@ private fun BookCard(
                                     imageVector = if (book.isFinished) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
                                     contentDescription = if (book.isFinished) "Edit Year Read" else "Mark Finished",
                                     tint = if (book.isFinished) {
-                                        MaterialTheme.colorScheme.primary
+                                        MaterialTheme.colorScheme.secondary
                                     } else {
                                         MaterialTheme.colorScheme.outline
                                     }
@@ -821,7 +884,8 @@ private fun BookCard(
                         genres.take(3).forEach { genre ->
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                                border = BorderStroke(0.9.dp, MetallicGoldBorderBrush)
                             ) {
                                 Text(
                                     text = genre,
@@ -846,10 +910,21 @@ private fun BookCard(
 
                 if (progress > 0.0 || book.isFinished) {
                     val barValue = if (book.isFinished) 1f else progress.toFloat()
-                    LinearProgressIndicator(
-                        progress = { barValue },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(barValue.coerceIn(0f, 1f))
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(MetallicGoldBrush)
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -860,7 +935,7 @@ private fun BookCard(
                                 else -> "${"%.1f".format(progress * 100)}% read"
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.secondary
                         )
                         item.position?.sourceDeviceLabel?.let { src ->
                             Text(
