@@ -3,27 +3,44 @@ package com.andrei.epubsync.ui.insights
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,12 +52,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.andrei.epubsync.analytics.AchievementItem
+import com.andrei.epubsync.analytics.GenreStat
 import com.andrei.epubsync.analytics.InsightsEngine
 import com.andrei.epubsync.analytics.ReadingSummaryMetrics
 import com.andrei.epubsync.analytics.YearlyReadGroup
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.ReadingSessionEntity
+import com.andrei.epubsync.data.model.BookGenres
+import com.andrei.epubsync.data.model.genreList
+import com.andrei.epubsync.ui.library.BookOrganizeSheet
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -56,14 +78,32 @@ fun InsightsScreen(
     books: List<BookEntity>,
     sessions: List<ReadingSessionEntity>,
     metrics: ReadingSummaryMetrics,
+    genreStats: List<GenreStat>,
     yearlyGroups: List<YearlyReadGroup>,
     achievements: List<AchievementItem>,
+    onSaveBookOrganization: (book: BookEntity, genres: List<String>, isFinished: Boolean, finishedYear: Int?) -> Unit,
+    onEnsureSuggestedGenres: (BookEntity) -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     var exportNotice by remember { mutableStateOf<String?>(null) }
+    var editingBookSnapshot by remember { mutableStateOf<BookEntity?>(null) }
+    var addToYearTarget by remember { mutableStateOf<Int?>(null) }
 
     val booksByHash = remember(books) { books.associateBy { it.bookHash } }
+    val customGenres = remember(books) {
+        val starterLower = BookGenres.STARTER_GENRES.map { it.lowercase() }.toSet()
+        BookGenres.dedupeGenres(books.flatMap { it.genreList() })
+            .filter { it.lowercase() !in starterLower }
+            .sortedBy { it.lowercase() }
+    }
+    val activeEditingBook = editingBookSnapshot?.let { snap ->
+        booksByHash[snap.bookHash] ?: snap
+    }
+    LaunchedEffect(activeEditingBook?.bookHash) {
+        activeEditingBook?.let(onEnsureSuggestedGenres)
+    }
+
     val dateFormatter = remember {
         DateTimeFormatter.ofPattern("dd MMM HH:mm").withZone(ZoneId.systemDefault())
     }
@@ -152,6 +192,59 @@ fun InsightsScreen(
                         subtitle = "${metrics.deviceSplits.size} synced device(s)",
                         modifier = Modifier.weight(1f)
                     )
+                }
+            }
+
+            // Genre Breakdown Card
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Reading by Genre", style = MaterialTheme.typography.titleMedium)
+                        if (genreStats.isEmpty()) {
+                            Text(
+                                text = "Assign genres to books in your Library (tap the edit icon on any card) to see your breakdown by genre.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            genreStats.forEach { gs ->
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = gs.genre,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        val detail = buildString {
+                                            append("${gs.bookCount} ${if (gs.bookCount == 1) "book" else "books"}")
+                                            if (gs.finishedCount > 0) {
+                                                append(" • ${gs.finishedCount} fin")
+                                            }
+                                            if (gs.activeMinutes > 0L) {
+                                                append(" • ${formatDurationMinutes(gs.activeMinutes)}")
+                                            }
+                                        }
+                                        Text(
+                                            text = detail,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { gs.shareFraction },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -311,13 +404,29 @@ fun InsightsScreen(
             // Yearly Completed Log
             item {
                 Spacer(Modifier.height(4.dp))
-                Text("Completed Books by Year", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Completed Books by Year", style = MaterialTheme.typography.titleMedium)
+                    if (books.isNotEmpty()) {
+                        OutlinedButton(onClick = { addToYearTarget = LocalDate.now().year }) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(" Add to year")
+                        }
+                    }
+                }
             }
 
             if (yearlyGroups.isEmpty()) {
                 item {
                     Text(
-                        text = "Tap the checkmark on any finished book card in Library to build your permanent yearly reading log.",
+                        text = "Tap '+ Add to year' above or mark finished books in Library to build your permanent yearly reading log.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -327,18 +436,64 @@ fun InsightsScreen(
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(
                             modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = if (group.year == 0) "Undated (${group.books.size})" else "${group.year} (${group.books.size})",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            group.books.forEach { b ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    text = "• ${b.title}" + (b.author?.let { " — $it" } ?: ""),
-                                    style = MaterialTheme.typography.bodySmall
+                                    text = if (group.year == 0) "Undated (${group.books.size})" else "${group.year} (${group.books.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
                                 )
+                                if (group.year != 0) {
+                                    TextButton(onClick = { addToYearTarget = group.year }) {
+                                        Text("+ Add")
+                                    }
+                                }
+                            }
+                            group.books.forEach { b ->
+                                val bookGenres = remember(b.genresJson) { b.genreList() }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { editingBookSnapshot = b }
+                                        .padding(vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "• ${b.title}" + (b.author?.let { " — $it" } ?: ""),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (bookGenres.isNotEmpty()) {
+                                            Text(
+                                                text = bookGenres.joinToString(" · "),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(start = 10.dp)
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { editingBookSnapshot = b },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Edit,
+                                            contentDescription = "Move or Edit ${b.title}",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -391,6 +546,143 @@ fun InsightsScreen(
             }
         }
     }
+
+    activeEditingBook?.let { bookToEdit ->
+        BookOrganizeSheet(
+            book = bookToEdit,
+            customGenres = customGenres,
+            onDismiss = { editingBookSnapshot = null },
+            onSave = { genres, isFinished, finishedYear ->
+                onSaveBookOrganization(bookToEdit, genres, isFinished, finishedYear)
+            }
+        )
+    }
+
+    addToYearTarget?.let { initialYear ->
+        AddBookToYearDialog(
+            initialYear = initialYear,
+            books = books,
+            onDismiss = { addToYearTarget = null },
+            onAssignBookToYear = { book, targetYear ->
+                onSaveBookOrganization(book, book.genreList(), true, targetYear)
+                addToYearTarget = null
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AddBookToYearDialog(
+    initialYear: Int,
+    books: List<BookEntity>,
+    onDismiss: () -> Unit,
+    onAssignBookToYear: (BookEntity, Int) -> Unit
+) {
+    val currentYear = remember { LocalDate.now().year }
+    var selectedYear by remember(initialYear) { mutableStateOf(initialYear) }
+    var query by remember { mutableStateOf("") }
+
+    val quickYears = remember(currentYear, selectedYear) {
+        val list = (currentYear downTo (currentYear - 5)).toMutableList()
+        if (selectedYear !in list) {
+            list.add(selectedYear)
+            list.sortDescending()
+        }
+        list
+    }
+
+    val filteredBooks = remember(books, query, selectedYear) {
+        val q = query.trim().lowercase()
+        books
+            .filter { !(it.isFinished && it.finishedYear == selectedYear) }
+            .filter { b ->
+                q.isBlank() ||
+                    b.title.lowercase().contains(q) ||
+                    (b.author?.lowercase()?.contains(q) == true)
+            }
+            .sortedBy { it.title.lowercase() }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add Book to $selectedYear") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    quickYears.forEach { y ->
+                        FilterChip(
+                            selected = selectedYear == y,
+                            onClick = { selectedYear = y },
+                            label = { Text(y.toString()) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    placeholder = { Text("Search library...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (filteredBooks.isEmpty()) {
+                    Text(
+                        text = "No matching books outside $selectedYear.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(filteredBooks, key = { it.bookHash }) { book ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onAssignBookToYear(book, selectedYear) }
+                                    .padding(vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = book.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val subtitle = buildString {
+                                    append(book.author ?: "Unknown Author")
+                                    if (book.isFinished) {
+                                        append(book.finishedYear?.let { " • Currently $it" } ?: " • Currently Undated")
+                                    }
+                                }
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
 }
 
 @Composable

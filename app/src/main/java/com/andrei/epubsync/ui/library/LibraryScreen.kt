@@ -34,6 +34,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
@@ -47,6 +49,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,6 +67,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -89,6 +93,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.andrei.epubsync.data.db.BookEntity
+import com.andrei.epubsync.data.model.BookGenres
 import com.andrei.epubsync.data.model.genreList
 import com.andrei.epubsync.data.scanner.EpubCoverCache
 import kotlinx.coroutines.Dispatchers
@@ -133,6 +138,9 @@ fun LibraryScreen(
     var editingBookSnapshot by remember { mutableStateOf<BookEntity?>(null) }
     var showGenreMenu by remember { mutableStateOf(false) }
     var showYearMenu by remember { mutableStateOf(false) }
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedBookHashes by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBulkOrganizeSheet by remember { mutableStateOf(false) }
 
     val activeEditingBook = editingBookSnapshot?.let { snap ->
         state.items.firstOrNull { it.book.bookHash == snap.bookHash }?.book ?: snap
@@ -162,62 +170,130 @@ fun LibraryScreen(
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("Library (${state.items.size})")
-                        if (isSyncConfigured) {
-                            Text(
-                                text = if (isSyncing) "Syncing with GitHub Gist..." else syncSummary,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = onSyncClick,
-                        enabled = !isSyncing
+        bottomBar = {
+            if (isSelectionMode) {
+                Surface(
+                    tonalElevation = 3.dp,
+                    shadowElevation = 6.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = when {
-                                !isSyncConfigured -> Icons.Default.CloudOff
-                                isSyncing -> Icons.Default.CloudSync
-                                else -> Icons.Default.CloudDone
-                            },
-                            contentDescription = "Cloud Sync",
-                            tint = if (isSyncConfigured) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.outline
-                            }
+                        Text(
+                            text = "${selectedBookHashes.size} selected",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
                         )
-                    }
-                    if (state.hasAllFilesAccess || state.folderUriString != null) {
-                        IconButton(
-                            onClick = { viewModel.rescanLibrary() },
-                            enabled = !state.isScanning
+                        Button(
+                            onClick = { showBulkOrganizeSheet = true },
+                            enabled = selectedBookHashes.isNotEmpty()
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Scan Device for EPUBs")
+                            Text("Edit Genre / Year")
                         }
-                    }
-                    if (!state.hasAllFilesAccess) {
-                        IconButton(onClick = { folderPicker.launch(null) }) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = "Choose EPUB Folder")
-                        }
-                    }
-                    IconButton(onClick = onOpenInsights) {
-                        Icon(Icons.Default.BarChart, contentDescription = "Reading Analytics")
-                    }
-                    IconButton(onClick = onOpenDiagnostics) {
-                        Icon(Icons.Outlined.Build, contentDescription = "Sync & Diagnostics")
                     }
                 }
-            )
+            }
+        },
+        topBar = {
+            if (isSelectionMode) {
+                TopAppBar(
+                    title = { Text("${selectedBookHashes.size} selected") },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = {
+                                isSelectionMode = false
+                                selectedBookHashes = emptySet()
+                            }
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Exit Bulk Select")
+                        }
+                    },
+                    actions = {
+                        TextButton(
+                            onClick = {
+                                selectedBookHashes = state.items.map { it.book.bookHash }.toSet()
+                            }
+                        ) {
+                            Text("Select all")
+                        }
+                        if (selectedBookHashes.isNotEmpty()) {
+                            TextButton(onClick = { selectedBookHashes = emptySet() }) {
+                                Text("Clear")
+                            }
+                        }
+                    }
+                )
+            } else {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text("Library (${state.items.size})")
+                            if (isSyncConfigured) {
+                                Text(
+                                    text = if (isSyncing) "Syncing with GitHub Gist..." else syncSummary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        if (state.counts.all > 0) {
+                            IconButton(
+                                onClick = {
+                                    isSelectionMode = true
+                                    selectedBookHashes = emptySet()
+                                }
+                            ) {
+                                Icon(Icons.Default.Checklist, contentDescription = "Bulk Select Books")
+                            }
+                        }
+                        IconButton(
+                            onClick = onSyncClick,
+                            enabled = !isSyncing
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    !isSyncConfigured -> Icons.Default.CloudOff
+                                    isSyncing -> Icons.Default.CloudSync
+                                    else -> Icons.Default.CloudDone
+                                },
+                                contentDescription = "Cloud Sync",
+                                tint = if (isSyncConfigured) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outline
+                                }
+                            )
+                        }
+                        if (state.hasAllFilesAccess || state.folderUriString != null) {
+                            IconButton(
+                                onClick = { viewModel.rescanLibrary() },
+                                enabled = !state.isScanning
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Scan Device for EPUBs")
+                            }
+                        }
+                        if (!state.hasAllFilesAccess) {
+                            IconButton(onClick = { folderPicker.launch(null) }) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = "Choose EPUB Folder")
+                            }
+                        }
+                        IconButton(onClick = onOpenInsights) {
+                            Icon(Icons.Default.BarChart, contentDescription = "Reading Analytics")
+                        }
+                        IconButton(onClick = onOpenDiagnostics) {
+                            Icon(Icons.Outlined.Build, contentDescription = "Sync & Diagnostics")
+                        }
+                    }
+                )
+            }
         }
     ) { innerPadding ->
         Column(
@@ -463,9 +539,22 @@ fun LibraryScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(state.items, key = { it.book.bookHash }) { item ->
+                        val isSelected = item.book.bookHash in selectedBookHashes
                         BookCard(
                             item = item,
-                            onOpen = { onOpenBook(item.book) },
+                            isSelectionMode = isSelectionMode,
+                            isSelected = isSelected,
+                            onOpen = {
+                                if (isSelectionMode) {
+                                    selectedBookHashes = if (isSelected) {
+                                        selectedBookHashes - item.book.bookHash
+                                    } else {
+                                        selectedBookHashes + item.book.bookHash
+                                    }
+                                } else {
+                                    onOpenBook(item.book)
+                                }
+                            },
                             onOrganize = { editingBookSnapshot = item.book },
                             onCheckmarkClick = {
                                 if (item.book.isFinished) {
@@ -511,12 +600,45 @@ fun LibraryScreen(
             }
         )
     }
+
+    if (showBulkOrganizeSheet && selectedBookHashes.isNotEmpty()) {
+        val presentGenres = remember(state.items, selectedBookHashes) {
+            BookGenres.dedupeGenres(
+                state.items
+                    .filter { it.book.bookHash in selectedBookHashes }
+                    .flatMap { it.book.genreList() }
+            ).sortedBy { it.lowercase() }
+        }
+        BulkOrganizeSheet(
+            selectedCount = selectedBookHashes.size,
+            presentGenresOnSelection = presentGenres,
+            customGenres = state.customGenres,
+            onDismiss = { showBulkOrganizeSheet = false },
+            onApply = { addGenres, removeGenres, yearAction, targetYear ->
+                val count = selectedBookHashes.size
+                viewModel.bulkOrganizeBooks(
+                    bookHashes = selectedBookHashes,
+                    addGenres = addGenres,
+                    removeGenres = removeGenres,
+                    yearAction = yearAction,
+                    targetYear = targetYear
+                )
+                isSelectionMode = false
+                selectedBookHashes = emptySet()
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Updated $count ${if (count == 1) "book" else "books"}")
+                }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BookCard(
     item: BookShelfItem,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
     onOpen: () -> Unit,
     onOrganize: () -> Unit,
     onCheckmarkClick: () -> Unit
@@ -542,9 +664,13 @@ private fun BookCard(
     }
 
     Card(
-        onClick = { if (hasLocalFile) onOpen() },
+        onClick = { if (isSelectionMode || hasLocalFile) onOpen() },
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            containerColor = if (isSelected) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            }
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -604,31 +730,38 @@ private fun BookCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = onOrganize,
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Edit,
-                                contentDescription = "Edit Genre & Year Read",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = onCheckmarkClick,
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (book.isFinished) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
-                                contentDescription = if (book.isFinished) "Edit Year Read" else "Mark Finished",
-                                tint = if (book.isFinished) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.outline
-                                }
-                            )
+                    if (isSelectionMode) {
+                        Checkbox(
+                            checked = isSelected,
+                            onCheckedChange = { onOpen() }
+                        )
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onOrganize,
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Edit,
+                                    contentDescription = "Edit Genre & Year Read",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = onCheckmarkClick,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (book.isFinished) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
+                                    contentDescription = if (book.isFinished) "Edit Year Read" else "Mark Finished",
+                                    tint = if (book.isFinished) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.outline
+                                    }
+                                )
+                            }
                         }
                     }
                 }

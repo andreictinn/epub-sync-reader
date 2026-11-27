@@ -120,9 +120,10 @@ private fun EpubSyncApp(container: AppContainer) {
         )
     }
 
+    val libraryVm: LibraryViewModel = viewModel(factory = libraryFactory)
+
     when (val route = currentRoute) {
         is AppRoute.Library -> {
-            val libraryVm: LibraryViewModel = viewModel(factory = libraryFactory)
             LibraryScreen(
                 onOpenBook = { book -> currentRoute = AppRoute.Reader(book) },
                 onOpenInsights = { currentRoute = AppRoute.Insights },
@@ -161,6 +162,9 @@ private fun EpubSyncApp(container: AppContainer) {
             val metrics = remember(allBooks, allSessions) {
                 InsightsEngine.computeSummaryMetrics(allBooks, allSessions)
             }
+            val genreStats = remember(allBooks, allSessions) {
+                InsightsEngine.computeGenreStats(allBooks, allSessions)
+            }
             val yearlyGroups = remember(allBooks) {
                 InsightsEngine.groupFinishedBooksByYear(allBooks)
             }
@@ -172,8 +176,15 @@ private fun EpubSyncApp(container: AppContainer) {
                 books = allBooks,
                 sessions = allSessions,
                 metrics = metrics,
+                genreStats = genreStats,
                 yearlyGroups = yearlyGroups,
                 achievements = achievements,
+                onSaveBookOrganization = { book, genres, isFinished, finishedYear ->
+                    libraryVm.saveBookOrganization(book, genres, isFinished, finishedYear)
+                },
+                onEnsureSuggestedGenres = { book ->
+                    libraryVm.ensureSuggestedGenresLoaded(book)
+                },
                 onBack = { currentRoute = AppRoute.Library }
             )
         }

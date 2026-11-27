@@ -3,6 +3,7 @@ package com.andrei.epubsync
 import com.andrei.epubsync.analytics.InsightsEngine
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.ReadingSessionEntity
+import com.andrei.epubsync.data.model.BookGenres
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -92,5 +93,70 @@ class InsightsEngineUnitTest {
         val badges = InsightsEngine.computeAchievements(books, sessions, zoneId = zone)
         assertTrue(badges.first { it.id == "cross_screen" }.unlocked)
         assertTrue(badges.first { it.id == "first_finish" }.unlocked)
+    }
+
+    @Test
+    fun `computeGenreStats aggregates counts, finished books, and active minutes per genre`() {
+        val books = listOf(
+            BookEntity(
+                bookHash = "b1",
+                title = "Dune",
+                isFinished = true,
+                finishedYear = 2025,
+                genresJson = BookGenres.encodeGenres(listOf("Sci-Fi", "Classics")),
+                addedAtEpochMs = 1_000L
+            ),
+            BookEntity(
+                bookHash = "b2",
+                title = "Hyperion",
+                isFinished = false,
+                genresJson = BookGenres.encodeGenres(listOf("Sci-Fi")),
+                addedAtEpochMs = 1_000L
+            ),
+            BookEntity(
+                bookHash = "b3",
+                title = "Meditations",
+                isFinished = true,
+                finishedYear = 2024,
+                genresJson = BookGenres.encodeGenres(listOf("Philosophy")),
+                addedAtEpochMs = 1_000L
+            )
+        )
+        val sessions = listOf(
+            ReadingSessionEntity(
+                sessionId = "s1",
+                bookHash = "b1",
+                deviceId = "pixel",
+                deviceLabel = "Pixel",
+                startedAtEpochMs = 10_000L,
+                endedAtEpochMs = 20_000L,
+                activeDurationMs = 1_200_000L, // 20m
+                startProgression = 0.0,
+                endProgression = 0.1
+            ),
+            ReadingSessionEntity(
+                sessionId = "s2",
+                bookHash = "b2",
+                deviceId = "pixel",
+                deviceLabel = "Pixel",
+                startedAtEpochMs = 30_000L,
+                endedAtEpochMs = 40_000L,
+                activeDurationMs = 600_000L, // 10m
+                startProgression = 0.0,
+                endProgression = 0.05
+            )
+        )
+
+        val stats = InsightsEngine.computeGenreStats(books, sessions)
+        assertEquals(3, stats.size)
+        assertEquals("Sci-Fi", stats[0].genre)
+        assertEquals(2, stats[0].bookCount)
+        assertEquals(1, stats[0].finishedCount)
+        assertEquals(30L, stats[0].activeMinutes)
+        assertEquals(1.0f, stats[0].shareFraction, 0.001f)
+
+        val csv = InsightsEngine.buildSessionsCsv(books, sessions)
+        assertTrue(csv.lines().first().contains(",genres,"))
+        assertTrue(csv.contains("Sci-Fi; Classics"))
     }
 }

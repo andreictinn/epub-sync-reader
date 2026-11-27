@@ -439,6 +439,52 @@ class LibraryViewModel(
         }
     }
 
+    fun bulkOrganizeBooks(
+        bookHashes: Set<String>,
+        addGenres: List<String>,
+        removeGenres: List<String>,
+        yearAction: BulkYearAction,
+        targetYear: Int?
+    ) {
+        if (bookHashes.isEmpty()) return
+        viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
+            val removeLower = removeGenres.map { it.lowercase() }.toSet()
+            var updatedCount = 0
+
+            for (hash in bookHashes) {
+                val book = libraryDao.getBookByHash(hash) ?: continue
+                val nextGenres = BookGenres.dedupeGenres(
+                    book.genreList().filterNot { it.lowercase() in removeLower } + addGenres
+                )
+                val (nextFinished, nextYear, nextFinishedMs) = when (yearAction) {
+                    BulkYearAction.UNCHANGED -> Triple(book.isFinished, book.finishedYear, book.finishedAtEpochMs)
+                    BulkYearAction.SET_YEAR -> Triple(true, targetYear, book.finishedAtEpochMs ?: nowMs)
+                    BulkYearAction.SET_UNDATED -> Triple(true, null, book.finishedAtEpochMs ?: nowMs)
+                    BulkYearAction.MARK_UNFINISHED -> Triple(false, null, null)
+                }
+                libraryDao.updateBookOrganization(
+                    bookHash = hash,
+                    genresJson = BookGenres.encodeGenres(nextGenres),
+                    isFinished = nextFinished,
+                    finishedAtEpochMs = nextFinishedMs,
+                    finishedYear = nextYear,
+                    updatedAtEpochMs = nowMs
+                )
+                updatedCount++
+            }
+
+            if (updatedCount > 0) {
+                DiagnosticsLogger.log(
+                    "INFO",
+                    "LibraryViewModel",
+                    "Bulk organized $updatedCount books (addGenres=$addGenres, removeGenres=$removeGenres, yearAction=$yearAction, year=$targetYear)"
+                )
+                onRequestBackgroundSync()
+            }
+        }
+    }
+
     class Factory(
         private val application: Application,
         private val libraryDao: LibraryDao,

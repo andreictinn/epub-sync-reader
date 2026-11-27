@@ -2,6 +2,7 @@ package com.andrei.epubsync.analytics
 
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.ReadingSessionEntity
+import com.andrei.epubsync.data.model.genreList
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -9,6 +10,14 @@ import java.time.ZoneId
 data class YearlyReadGroup(
     val year: Int,
     val books: List<BookEntity>
+)
+
+data class GenreStat(
+    val genre: String,
+    val bookCount: Int,
+    val finishedCount: Int,
+    val activeMinutes: Long,
+    val shareFraction: Float
 )
 
 data class DeviceUsageSplit(
@@ -177,6 +186,56 @@ object InsightsEngine {
             }
     }
 
+    fun computeGenreStats(
+        books: List<BookEntity>,
+        sessions: List<ReadingSessionEntity>
+    ): List<GenreStat> {
+        val activeMsByBook = sessions
+            .groupBy { it.bookHash }
+            .mapValues { (_, list) -> list.sumOf { it.activeDurationMs } }
+
+        data class Acc(
+            val label: String,
+            var books: Int = 0,
+            var finished: Int = 0,
+            var activeMs: Long = 0L
+        )
+
+        val byKey = LinkedHashMap<String, Acc>()
+        for (book in books) {
+            val genres = book.genreList()
+            if (genres.isEmpty()) continue
+            val bookMs = activeMsByBook[book.bookHash] ?: 0L
+            for (g in genres) {
+                val key = g.lowercase()
+                val acc = byKey.getOrPut(key) { Acc(label = g) }
+                acc.books++
+                if (book.isFinished) acc.finished++
+                acc.activeMs += bookMs
+            }
+        }
+
+        if (byKey.isEmpty()) return emptyList()
+        val maxBooks = byKey.values.maxOf { it.books }.coerceAtLeast(1)
+
+        return byKey.values
+            .sortedWith(
+                compareByDescending<Acc> { it.books }
+                    .thenByDescending { it.finished }
+                    .thenByDescending { it.activeMs }
+                    .thenBy { it.label.lowercase() }
+            )
+            .map { acc ->
+                GenreStat(
+                    genre = acc.label,
+                    bookCount = acc.books,
+                    finishedCount = acc.finished,
+                    activeMinutes = acc.activeMs / 60_000L,
+                    shareFraction = (acc.books.toFloat() / maxBooks.toFloat()).coerceIn(0f, 1f)
+                )
+            }
+    }
+
     fun computeAchievements(
         books: List<BookEntity>,
         sessions: List<ReadingSessionEntity>,
@@ -233,11 +292,12 @@ object InsightsEngine {
         sessions: List<ReadingSessionEntity>
     ): String {
         val booksByHash = books.associateBy { it.bookHash }
-        val header = "session_id,book_title,author,device,font_family,started_iso,active_seconds,estimated_words,start_pct,end_pct"
+        val header = "session_id,book_title,author,genres,device,font_family,started_iso,active_seconds,estimated_words,start_pct,end_pct"
         val rows = sessions.sortedByDescending { it.startedAtEpochMs }.map { s ->
             val book = booksByHash[s.bookHash]
             val title = csvEscape(book?.title ?: s.bookHash.take(10))
             val author = csvEscape(book?.author ?: "")
+            val genres = csvEscape(book?.genreList()?.joinToString("; ") ?: "")
             val device = csvEscape(s.deviceLabel)
             val font = csvEscape(s.fontFamily ?: "")
             val iso = Instant.ofEpochMilli(s.startedAtEpochMs).toString()
@@ -245,7 +305,7 @@ object InsightsEngine {
             val words = s.estimatedWordsRead?.toString() ?: ""
             val startPct = "%.2f".format(s.startProgression * 100.0)
             val endPct = "%.2f".format(s.endProgression * 100.0)
-            "${s.sessionId},$title,$author,$device,$font,$iso,$secs,$words,$startPct,$endPct"
+            "${s.sessionId},$title,$author,$genres,$device,$font,$iso,$secs,$words,$startPct,$endPct"
         }
         return (listOf(header) + rows).joinToString("\n")
     }
