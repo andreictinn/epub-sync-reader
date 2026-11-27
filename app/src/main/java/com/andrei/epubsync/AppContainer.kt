@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.os.Build
 import androidx.room.Room
+import com.andrei.epubsync.analytics.GamificationPrefsStore
 import com.andrei.epubsync.analytics.ReadingPaceTracker
 import com.andrei.epubsync.data.db.AppDatabase
 import com.andrei.epubsync.data.scanner.LibraryScanner
@@ -43,6 +44,7 @@ class AppContainer(context: Context) {
         .build()
 
     val syncPrefsStore = SyncPrefsStore(appContext)
+    val gamificationPrefsStore = GamificationPrefsStore(appContext)
 
     val libraryScanner = LibraryScanner(
         context = appContext,

@@ -12,6 +12,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,6 +25,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.andrei.epubsync.analytics.GamificationEngine
 import com.andrei.epubsync.analytics.InsightsEngine
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.diagnostics.DiagnosticsLogger
@@ -108,8 +110,32 @@ private fun EpubSyncApp(container: AppContainer) {
         .observeAllSessions()
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
+    val allAnnotations by container.database.libraryDao()
+        .observeAllActiveAnnotations()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
     val syncConfig by container.syncPrefsStore.state.collectAsStateWithLifecycle()
     val isSyncing by container.syncEngine.isSyncing.collectAsStateWithLifecycle()
+    val gamificationPrefs by container.gamificationPrefsStore.state.collectAsStateWithLifecycle()
+
+    val gamificationSnapshot = remember(allBooks, allSessions, allAnnotations) {
+        GamificationEngine.computeSnapshot(
+            books = allBooks,
+            sessions = allSessions,
+            annotations = allAnnotations
+        )
+    }
+
+    // Seed baseline silently once library data loads on first run so existing history doesn't spam a banner
+    LaunchedEffect(gamificationPrefs.hasSeededBaseline, allBooks.isNotEmpty(), allSessions.isNotEmpty()) {
+        if (!gamificationPrefs.hasSeededBaseline && (allBooks.isNotEmpty() || allSessions.isNotEmpty())) {
+            container.gamificationPrefsStore.markSnapshotSeen(gamificationSnapshot)
+        }
+    }
+
+    val celebrationBanner = remember(gamificationSnapshot, gamificationPrefs) {
+        container.gamificationPrefsStore.pendingCelebration(gamificationSnapshot)
+    }
 
     val libraryFactory = remember(application, container) {
         LibraryViewModel.Factory(
@@ -126,7 +152,10 @@ private fun EpubSyncApp(container: AppContainer) {
         is AppRoute.Library -> {
             LibraryScreen(
                 onOpenBook = { book -> currentRoute = AppRoute.Reader(book) },
-                onOpenInsights = { currentRoute = AppRoute.Insights },
+                onOpenInsights = {
+                    container.gamificationPrefsStore.markSnapshotSeen(gamificationSnapshot)
+                    currentRoute = AppRoute.Insights
+                },
                 onOpenDiagnostics = { currentRoute = AppRoute.Diagnostics },
                 isSyncConfigured = syncConfig.isConfigured,
                 isSyncing = isSyncing,
@@ -137,6 +166,14 @@ private fun EpubSyncApp(container: AppContainer) {
                     } else {
                         currentRoute = AppRoute.Diagnostics
                     }
+                },
+                celebrationBanner = celebrationBanner,
+                onOpenCelebration = {
+                    container.gamificationPrefsStore.markSnapshotSeen(gamificationSnapshot)
+                    currentRoute = AppRoute.Insights
+                },
+                onDismissCelebration = {
+                    container.gamificationPrefsStore.markSnapshotSeen(gamificationSnapshot)
                 },
                 viewModel = libraryVm
             )
@@ -152,6 +189,8 @@ private fun EpubSyncApp(container: AppContainer) {
                 libraryDao = container.database.libraryDao(),
                 positionRepo = container.positionRepository,
                 paceTracker = container.paceTracker,
+                readerLevel = gamificationSnapshot.profile.level,
+                gamificationEnabled = gamificationPrefs.gamificationEnabled,
                 onRequestBackgroundSync = { container.triggerBackgroundSync() },
                 onBack = { currentRoute = AppRoute.Library }
             )
@@ -168,9 +207,6 @@ private fun EpubSyncApp(container: AppContainer) {
             val yearlyGroups = remember(allBooks) {
                 InsightsEngine.groupFinishedBooksByYear(allBooks)
             }
-            val achievements = remember(allBooks, allSessions) {
-                InsightsEngine.computeAchievements(allBooks, allSessions)
-            }
 
             InsightsScreen(
                 books = allBooks,
@@ -178,7 +214,14 @@ private fun EpubSyncApp(container: AppContainer) {
                 metrics = metrics,
                 genreStats = genreStats,
                 yearlyGroups = yearlyGroups,
-                achievements = achievements,
+                gamification = gamificationSnapshot,
+                gamificationPrefs = gamificationPrefs,
+                onToggleGamification = { enabled ->
+                    container.gamificationPrefsStore.setGamificationEnabled(enabled)
+                },
+                onSetPinnedTitle = { title ->
+                    container.gamificationPrefsStore.setPinnedTitle(title)
+                },
                 onSaveBookOrganization = { book, genres, isFinished, finishedYear ->
                     libraryVm.saveBookOrganization(book, genres, isFinished, finishedYear)
                 },

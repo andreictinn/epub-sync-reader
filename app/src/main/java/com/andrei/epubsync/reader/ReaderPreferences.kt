@@ -12,7 +12,8 @@ enum class ReaderTheme(
     val chromeFgColor: Color,
     val isDarkChrome: Boolean,
     val bgArgbInt: Int,
-    val fgArgbInt: Int
+    val fgArgbInt: Int,
+    val unlockLevel: Int = 1
 ) {
     LIGHT(
         label = "Light",
@@ -22,7 +23,8 @@ enum class ReaderTheme(
         chromeFgColor = Color(0xFF1A1A1A),
         isDarkChrome = false,
         bgArgbInt = 0xFFFAFAFA.toInt(),
-        fgArgbInt = 0xFF1A1A1A.toInt()
+        fgArgbInt = 0xFF1A1A1A.toInt(),
+        unlockLevel = 1
     ),
     SEPIA(
         label = "Sepia",
@@ -32,7 +34,8 @@ enum class ReaderTheme(
         chromeFgColor = Color(0xFF3B2F2F),
         isDarkChrome = false,
         bgArgbInt = 0xFFF4ECD8.toInt(),
-        fgArgbInt = 0xFF3B2F2F.toInt()
+        fgArgbInt = 0xFF3B2F2F.toInt(),
+        unlockLevel = 1
     ),
     DARK(
         label = "Night",
@@ -42,8 +45,78 @@ enum class ReaderTheme(
         chromeFgColor = Color(0xFFE5E5EA),
         isDarkChrome = true,
         bgArgbInt = 0xFF121212.toInt(),
-        fgArgbInt = 0xFFE0E0E0.toInt()
-    )
+        fgArgbInt = 0xFFE0E0E0.toInt(),
+        unlockLevel = 1
+    ),
+    PARCHMENT(
+        label = "Warm Parchment",
+        surfaceColor = Color(0xFFF5EBD6),
+        contentColor = Color(0xFF3A2C22),
+        chromeBgColor = Color(0xFFE9DBC0),
+        chromeFgColor = Color(0xFF3A2C22),
+        isDarkChrome = false,
+        bgArgbInt = 0xFFF5EBD6.toInt(),
+        fgArgbInt = 0xFF3A2C22.toInt(),
+        unlockLevel = 3
+    ),
+    NORDIC_SLATE(
+        label = "Nordic Slate",
+        surfaceColor = Color(0xFF1C2128),
+        contentColor = Color(0xFFD8DEE9),
+        chromeBgColor = Color(0xFF252C35),
+        chromeFgColor = Color(0xFFE5E9F0),
+        isDarkChrome = true,
+        bgArgbInt = 0xFF1C2128.toInt(),
+        fgArgbInt = 0xFFD8DEE9.toInt(),
+        unlockLevel = 6
+    ),
+    AMOLED_MIDNIGHT(
+        label = "AMOLED Midnight",
+        surfaceColor = Color(0xFF000000),
+        contentColor = Color(0xFFD4D4D8),
+        chromeBgColor = Color(0xFF111114),
+        chromeFgColor = Color(0xFFE4E4E7),
+        isDarkChrome = true,
+        bgArgbInt = 0xFF000000.toInt(),
+        fgArgbInt = 0xFFD4D4D8.toInt(),
+        unlockLevel = 10
+    ),
+    SHIRE_MOSS(
+        label = "Shire Moss",
+        surfaceColor = Color(0xFF111C16),
+        contentColor = Color(0xFFE6E1D3),
+        chromeBgColor = Color(0xFF1A2920),
+        chromeFgColor = Color(0xFFEFECE0),
+        isDarkChrome = true,
+        bgArgbInt = 0xFF111C16.toInt(),
+        fgArgbInt = 0xFFE6E1D3.toInt(),
+        unlockLevel = 15
+    ),
+    STORMLIGHT_SAPPHIRE(
+        label = "Stormlight Sapphire",
+        surfaceColor = Color(0xFF0E1726),
+        contentColor = Color(0xFFDCE8F7),
+        chromeBgColor = Color(0xFF16243A),
+        chromeFgColor = Color(0xFFE8F1FC),
+        isDarkChrome = true,
+        bgArgbInt = 0xFF0E1726.toInt(),
+        fgArgbInt = 0xFFDCE8F7.toInt(),
+        unlockLevel = 25
+    ),
+    CORUSCANT_DUSK(
+        label = "Coruscant Dusk",
+        surfaceColor = Color(0xFF1A161A),
+        contentColor = Color(0xFFEFE0C9),
+        chromeBgColor = Color(0xFF262026),
+        chromeFgColor = Color(0xFFF5E8D3),
+        isDarkChrome = true,
+        bgArgbInt = 0xFF1A161A.toInt(),
+        fgArgbInt = 0xFFEFE0C9.toInt(),
+        unlockLevel = 35
+    );
+
+    fun isUnlockedAt(level: Int, gamificationEnabled: Boolean): Boolean =
+        !gamificationEnabled || level >= unlockLevel
 }
 
 enum class ReadingLayoutMode(val label: String) {
@@ -69,7 +142,8 @@ data class ReaderPrefsState(
     val fontChoice: ReaderFontChoice = ReaderFontChoice.LITERATA,
     val fontSize: Double = 1.0,
     val keepScreenOn: Boolean = true,
-    val customBrightness: Float = -1f
+    val customBrightness: Float = -1f,
+    val distractionFreeMode: Boolean = true
 )
 
 class ReaderPrefsStore(context: Context) {
@@ -84,6 +158,7 @@ class ReaderPrefsStore(context: Context) {
         val fontSize = prefs.getFloat("font_size", 1.0f).toDouble().coerceIn(0.75, 2.0)
         val keepAwake = prefs.getBoolean("keep_screen_on", true)
         val brightness = prefs.getFloat("custom_brightness", -1f)
+        val distractionFree = prefs.getBoolean("distraction_free_mode", true)
 
         return ReaderPrefsState(
             theme = runCatching { ReaderTheme.valueOf(themeName) }.getOrDefault(ReaderTheme.LIGHT),
@@ -93,7 +168,8 @@ class ReaderPrefsStore(context: Context) {
                 .getOrDefault(ReaderFontChoice.LITERATA),
             fontSize = fontSize,
             keepScreenOn = keepAwake,
-            customBrightness = if (brightness < 0f) -1f else brightness.coerceIn(0.04f, 1.0f)
+            customBrightness = if (brightness < 0f) -1f else brightness.coerceIn(0.04f, 1.0f),
+            distractionFreeMode = distractionFree
         )
     }
 
@@ -105,6 +181,7 @@ class ReaderPrefsStore(context: Context) {
             .putFloat("font_size", state.fontSize.toFloat())
             .putBoolean("keep_screen_on", state.keepScreenOn)
             .putFloat("custom_brightness", state.customBrightness)
+            .putBoolean("distraction_free_mode", state.distractionFreeMode)
             .apply()
     }
 }

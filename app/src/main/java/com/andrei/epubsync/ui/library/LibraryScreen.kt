@@ -92,6 +92,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.andrei.epubsync.analytics.CelebrationBanner
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.model.BookGenres
 import com.andrei.epubsync.data.model.genreList
@@ -127,6 +128,9 @@ fun LibraryScreen(
     isSyncing: Boolean,
     syncSummary: String,
     onSyncClick: () -> Unit,
+    celebrationBanner: CelebrationBanner? = null,
+    onOpenCelebration: () -> Unit = {},
+    onDismissCelebration: () -> Unit = {},
     viewModel: LibraryViewModel
 ) {
     val context = LocalContext.current
@@ -305,6 +309,49 @@ fun LibraryScreen(
             if (state.isScanning || isSyncing) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
+            }
+
+            celebrationBanner?.let { banner ->
+                Card(
+                    onClick = onOpenCelebration,
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "✨ ${banner.headline}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = banner.detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = onDismissCelebration) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Dismiss celebration",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                }
             }
 
             if (!state.hasAllFilesAccess) {

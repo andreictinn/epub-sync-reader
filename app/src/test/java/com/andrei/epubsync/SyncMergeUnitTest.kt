@@ -477,6 +477,8 @@ class SyncMergeUnitTest {
         private val annotations = LinkedHashMap<String, AnnotationEntity>()
         override fun observeActiveAnnotationsForBook(bookHash: String): Flow<List<AnnotationEntity>> =
             MutableStateFlow(annotations.values.filter { it.bookHash == bookHash && !it.isDeleted })
+        override fun observeAllActiveAnnotations(): Flow<List<AnnotationEntity>> =
+            MutableStateFlow(annotations.values.filter { !it.isDeleted })
         override suspend fun getAllAnnotations(): List<AnnotationEntity> = annotations.values.toList()
         override suspend fun upsertAnnotation(annotation: AnnotationEntity) { annotations[annotation.annotationId] = annotation }
         override suspend fun softDeleteAnnotation(annotationId: String, updatedAtEpochMs: Long) {

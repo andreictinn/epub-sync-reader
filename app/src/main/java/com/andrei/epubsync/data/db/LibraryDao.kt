@@ -149,6 +149,9 @@ interface LibraryDao {
     @Query("SELECT * FROM reader_annotations WHERE bookHash = :bookHash AND isDeleted = 0 ORDER BY progression ASC, createdAtEpochMs ASC")
     fun observeActiveAnnotationsForBook(bookHash: String): Flow<List<AnnotationEntity>>
 
+    @Query("SELECT * FROM reader_annotations WHERE isDeleted = 0")
+    fun observeAllActiveAnnotations(): Flow<List<AnnotationEntity>>
+
     @Query("SELECT * FROM reader_annotations")
     suspend fun getAllAnnotations(): List<AnnotationEntity>
 

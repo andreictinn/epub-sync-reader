@@ -14,11 +14,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -57,6 +59,7 @@ import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +71,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.doOnAttach
 import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.FragmentContainerView
@@ -88,6 +93,7 @@ import com.andrei.epubsync.reader.ReaderPrefsState
 import com.andrei.epubsync.reader.ReaderPrefsStore
 import com.andrei.epubsync.reader.ReaderTheme
 import com.andrei.epubsync.reader.ReadingLayoutMode
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.readium.r2.navigator.Decoration
@@ -186,6 +192,8 @@ fun ReaderScreen(
     libraryDao: LibraryDao,
     positionRepo: ReaderPositionRepository,
     paceTracker: ReadingPaceTracker,
+    readerLevel: Int = 1,
+    gamificationEnabled: Boolean = true,
     onRequestBackgroundSync: () -> Unit = {},
     onBack: () -> Unit
 ) {
@@ -218,13 +226,33 @@ fun ReaderScreen(
     val containerId = remember { View.generateViewId() }
     val fragmentTag = remember(book.bookHash) { "epub_nav_${book.bookHash.take(12)}" }
 
-    // Apply status-bar contrast, keep-screen-on, and custom reader brightness cleanly
+    val shouldHideSystemBars = prefsState.distractionFreeMode &&
+        !showChrome &&
+        !showTocSheet &&
+        !showAnnotationsSheet
+    val latestShouldHideSystemBars by rememberUpdatedState(shouldHideSystemBars)
+
+    LaunchedEffect(statusToast) {
+        if (statusToast != null) {
+            delay(2200L)
+            statusToast = null
+        }
+    }
+
+    // Apply status-bar contrast, immersive mode, keep-screen-on, and custom reader brightness cleanly
     SideEffect {
         val window = activity?.window ?: return@SideEffect
         val controller = WindowCompat.getInsetsController(window, view)
         val useLightIcons = prefsState.theme.isDarkChrome
         controller.isAppearanceLightStatusBars = !useLightIcons
         controller.isAppearanceLightNavigationBars = !useLightIcons
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (shouldHideSystemBars) {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
 
         if (prefsState.keepScreenOn) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -264,8 +292,13 @@ fun ReaderScreen(
     fun buildEpubPreferences(state: ReaderPrefsState): EpubPreferences {
         val readiumTheme = when (state.theme) {
             ReaderTheme.LIGHT -> ReadiumTheme.LIGHT
-            ReaderTheme.SEPIA -> ReadiumTheme.SEPIA
-            ReaderTheme.DARK -> ReadiumTheme.DARK
+            ReaderTheme.SEPIA, ReaderTheme.PARCHMENT -> ReadiumTheme.SEPIA
+            ReaderTheme.DARK,
+            ReaderTheme.NORDIC_SLATE,
+            ReaderTheme.AMOLED_MIDNIGHT,
+            ReaderTheme.SHIRE_MOSS,
+            ReaderTheme.STORMLIGHT_SAPPHIRE,
+            ReaderTheme.CORUSCANT_DUSK -> ReadiumTheme.DARK
         }
         val family = state.fontChoice.cssFamilyName?.let { FontFamily(it) }
         return EpubPreferences(
@@ -399,6 +432,16 @@ fun ReaderScreen(
                         )
                     }
                 }
+                Lifecycle.Event.ON_RESUME -> {
+                    activity?.window?.let { win ->
+                        val controller = WindowCompat.getInsetsController(win, view)
+                        if (latestShouldHideSystemBars) {
+                            controller.hide(WindowInsetsCompat.Type.systemBars())
+                        } else {
+                            controller.show(WindowInsetsCompat.Type.systemBars())
+                        }
+                    }
+                }
                 Lifecycle.Event.ON_STOP -> {
                     flushBookmarkAndEndSession(triggerRemoteSync = true)
                 }
@@ -408,13 +451,14 @@ fun ReaderScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            // Restore window flags, brightness, and status bar contrast on exit
+            // Restore window flags, brightness, and system bars on exit
             activity?.window?.let { win ->
                 win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 val lp = win.attributes
                 lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 win.attributes = lp
                 val controller = WindowCompat.getInsetsController(win, view)
+                controller.show(WindowInsetsCompat.Type.systemBars())
                 controller.isAppearanceLightStatusBars = true
                 controller.isAppearanceLightNavigationBars = true
             }
@@ -545,11 +589,19 @@ fun ReaderScreen(
 
             else -> {
                 val activePub = publication!!
-                AndroidView(
-                    modifier = Modifier
+                val readerModifier = if (prefsState.distractionFreeMode) {
+                    Modifier
+                        .fillMaxSize()
+                        .displayCutoutPadding()
+                        .padding(vertical = 8.dp)
+                } else {
+                    Modifier
                         .fillMaxSize()
                         .systemBarsPadding()
-                        .padding(bottom = 24.dp),
+                        .padding(bottom = 24.dp)
+                }
+                AndroidView(
+                    modifier = readerModifier,
                     factory = { ctx ->
                         FragmentContainerView(ctx).apply {
                             id = containerId
@@ -615,38 +667,40 @@ fun ReaderScreen(
                     }
                 )
 
-                // Subtle passive 1-line reading footer along the bottom safe area
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .fillMaxWidth()
-                        .height(24.dp)
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = statusToast ?: activeChapterTitle ?: book.title,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = prefsState.theme.contentColor.copy(alpha = if (statusToast != null) 0.85f else 0.55f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    val rightLabel = buildString {
-                        append("${"%.1f".format(progression * 100)}%")
-                        paceEstimate.estimatedMinutesRemaining?.let { mins ->
-                            append("  •  ")
-                            append(formatMinutesRemaining(mins))
+                // Subtle passive 1-line reading footer along the bottom safe area (hidden in distraction-free mode)
+                if (!prefsState.distractionFreeMode) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .fillMaxWidth()
+                            .height(24.dp)
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = statusToast ?: activeChapterTitle ?: book.title,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = prefsState.theme.contentColor.copy(alpha = if (statusToast != null) 0.85f else 0.55f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        val rightLabel = buildString {
+                            append("${"%.1f".format(progression * 100)}%")
+                            paceEstimate.estimatedMinutesRemaining?.let { mins ->
+                                append("  •  ")
+                                append(formatMinutesRemaining(mins))
+                            }
                         }
+                        Text(
+                            text = rightLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = prefsState.theme.contentColor.copy(alpha = 0.55f),
+                            modifier = Modifier.padding(start = 12.dp)
+                        )
                     }
-                    Text(
-                        text = rightLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = prefsState.theme.contentColor.copy(alpha = 0.55f),
-                        modifier = Modifier.padding(start = 12.dp)
-                    )
                 }
             }
         }
@@ -842,12 +896,27 @@ fun ReaderScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         ReaderTheme.entries.forEach { t ->
+                            val unlocked = t.isUnlockedAt(readerLevel, gamificationEnabled)
                             FilterChip(
                                 selected = prefsState.theme == t,
-                                onClick = { applyPrefs(prefsState.copy(theme = t)) },
-                                label = { Text(t.label) },
+                                onClick = {
+                                    if (unlocked) {
+                                        applyPrefs(prefsState.copy(theme = t))
+                                    } else {
+                                        statusToast = "${t.label} unlocks at Reader Level ${t.unlockLevel}"
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        if (unlocked) t.label else "🔒 ${t.label} (Lv ${t.unlockLevel})"
+                                    )
+                                },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    labelColor = prefsState.theme.chromeFgColor
+                                    labelColor = if (unlocked) {
+                                        prefsState.theme.chromeFgColor
+                                    } else {
+                                        prefsState.theme.chromeFgColor.copy(alpha = 0.55f)
+                                    }
                                 )
                             )
                         }
@@ -865,6 +934,14 @@ fun ReaderScreen(
                             selected = prefsState.keepScreenOn,
                             onClick = { applyPrefs(prefsState.copy(keepScreenOn = !prefsState.keepScreenOn)) },
                             label = { Text("Keep Awake") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                labelColor = prefsState.theme.chromeFgColor
+                            )
+                        )
+                        FilterChip(
+                            selected = prefsState.distractionFreeMode,
+                            onClick = { applyPrefs(prefsState.copy(distractionFreeMode = !prefsState.distractionFreeMode)) },
+                            label = { Text("Full Screen") },
                             colors = FilterChipDefaults.filterChipColors(
                                 labelColor = prefsState.theme.chromeFgColor
                             )
@@ -904,6 +981,33 @@ fun ReaderScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Floating toast pill when passive footer is hidden in distraction-free mode
+        AnimatedVisibility(
+            visible = prefsState.distractionFreeMode && statusToast != null,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = if (showChrome) 72.dp else 16.dp, start = 24.dp, end = 24.dp)
+        ) {
+            statusToast?.let { msg ->
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    tonalElevation = 6.dp,
+                    shadowElevation = 4.dp,
+                    color = prefsState.theme.chromeBgColor.copy(alpha = 0.96f),
+                    contentColor = prefsState.theme.chromeFgColor
+                ) {
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
                 }
             }
         }
