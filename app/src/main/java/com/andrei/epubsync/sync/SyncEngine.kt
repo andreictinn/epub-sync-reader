@@ -6,11 +6,13 @@ import com.andrei.epubsync.data.db.LibraryDao
 import com.andrei.epubsync.data.db.ReadingPositionEntity
 import com.andrei.epubsync.data.db.ReadingSessionEntity
 import com.andrei.epubsync.data.model.AnnotationSyncPayload
+import com.andrei.epubsync.data.model.BookGenres
 import com.andrei.epubsync.data.model.BookSyncPayload
 import com.andrei.epubsync.data.model.ReadingPositionPayload
 import com.andrei.epubsync.data.model.ReadingSessionPayload
 import com.andrei.epubsync.data.model.SyncBundlePayload
 import com.andrei.epubsync.data.model.SyncResult
+import com.andrei.epubsync.data.model.genreList
 import com.andrei.epubsync.diagnostics.DiagnosticsLogger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -109,6 +111,7 @@ class SyncEngine(
                         startedAtEpochMs = rBook.startedAtEpochMs,
                         finishedAtEpochMs = rBook.finishedAtEpochMs,
                         finishedYear = rBook.finishedYear,
+                        genresJson = BookGenres.encodeGenres(rBook.genres),
                         addedAtEpochMs = rBook.addedAtEpochMs,
                         updatedAtEpochMs = rBook.updatedAtEpochMs,
                         needsSync = false
@@ -137,6 +140,7 @@ class SyncEngine(
                         isFinished = if (remoteNewer) rBook.isFinished else local.isFinished,
                         finishedAtEpochMs = if (remoteNewer) rBook.finishedAtEpochMs else local.finishedAtEpochMs,
                         finishedYear = if (remoteNewer) rBook.finishedYear else local.finishedYear,
+                        genresJson = if (remoteNewer) BookGenres.encodeGenres(rBook.genres) else local.genresJson,
                         updatedAtEpochMs = maxOf(local.updatedAtEpochMs, rBook.updatedAtEpochMs),
                         needsSync = if (remoteNewer) false else local.needsSync
                     )
@@ -276,6 +280,7 @@ class SyncEngine(
                                 startedAtEpochMs = b.startedAtEpochMs,
                                 finishedAtEpochMs = b.finishedAtEpochMs,
                                 finishedYear = b.finishedYear,
+                                genres = b.genreList(),
                                 addedAtEpochMs = b.addedAtEpochMs,
                                 updatedAtEpochMs = b.updatedAtEpochMs
                             )

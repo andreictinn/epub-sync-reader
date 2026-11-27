@@ -69,6 +69,15 @@ class PaceTrackerUnitTest {
             finishedYear: Int?,
             updatedAtEpochMs: Long
         ) {}
+        override suspend fun updateBookOrganization(
+            bookHash: String,
+            genresJson: String?,
+            isFinished: Boolean,
+            finishedAtEpochMs: Long?,
+            finishedYear: Int?,
+            updatedAtEpochMs: Long
+        ) {}
+        override suspend fun updateSuggestedGenres(bookHash: String, suggestedGenresJson: String?) {}
         override suspend fun markBookStartedIfUnset(
             bookHash: String,
             startedAtEpochMs: Long,

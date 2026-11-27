@@ -6,11 +6,13 @@ import com.andrei.epubsync.data.db.FileFingerprintCacheEntity
 import com.andrei.epubsync.data.db.LibraryDao
 import com.andrei.epubsync.data.db.ReadingPositionEntity
 import com.andrei.epubsync.data.db.ReadingSessionEntity
+import com.andrei.epubsync.data.model.BookGenres
 import com.andrei.epubsync.data.model.BookSyncPayload
 import com.andrei.epubsync.data.model.ReadingPositionPayload
 import com.andrei.epubsync.data.model.ReadingSessionPayload
 import com.andrei.epubsync.data.model.SyncBundlePayload
 import com.andrei.epubsync.data.model.SyncResult
+import com.andrei.epubsync.data.model.genreList
 import com.andrei.epubsync.sync.SyncAdapter
 import com.andrei.epubsync.sync.SyncConfigState
 import com.andrei.epubsync.sync.SyncEngine
@@ -324,6 +326,61 @@ class SyncMergeUnitTest {
         assertEquals(3, adapter.stored!!.annotations.size)
     }
 
+    @Test
+    fun `syncNow merges newer remote genres and moved finishedYear cleanly`() = runTest {
+        val dao = FakeSyncDao()
+        dao.upsertBook(
+            BookEntity(
+                bookHash = "dune-1",
+                title = "Dune",
+                author = "Frank Herbert",
+                isFinished = true,
+                finishedYear = 2024,
+                finishedAtEpochMs = 2_000L,
+                genresJson = BookGenres.encodeGenres(listOf("Fiction")),
+                addedAtEpochMs = 1_000L,
+                updatedAtEpochMs = 2_000L,
+                needsSync = false
+            )
+        )
+
+        val remote = SyncBundlePayload(
+            schemaVersion = SyncBundlePayload.CURRENT_SCHEMA_VERSION,
+            exportedAtEpochMs = 5_000L,
+            exportedByDeviceId = "fire-max-11",
+            exportedByDeviceLabel = "Amazon Fire Max 11",
+            books = listOf(
+                BookSyncPayload(
+                    bookHash = "dune-1",
+                    title = "Dune",
+                    author = "Frank Herbert",
+                    isFinished = true,
+                    finishedYear = 2025,
+                    finishedAtEpochMs = 2_000L,
+                    genres = listOf("Sci-Fi", "Classics"),
+                    addedAtEpochMs = 1_000L,
+                    updatedAtEpochMs = 5_000L
+                )
+            )
+        )
+
+        val adapter = InMemoryGistAdapter(initial = remote)
+        val engine = SyncEngine(
+            libraryDao = dao,
+            adapter = adapter,
+            prefsStore = FakeSyncStateStore(),
+            localDeviceId = "pixel-11-pro",
+            localDeviceLabel = "Google Pixel 11 Pro"
+        )
+
+        val res = engine.syncNow()
+        assertTrue(res is SyncResult.Success)
+
+        val merged = dao.getBookByHash("dune-1")!!
+        assertEquals(2025, merged.finishedYear)
+        assertEquals(listOf("Sci-Fi", "Classics"), merged.genreList())
+    }
+
     private class FakeSyncStateStore : SyncStateStore {
         private val _state = MutableStateFlow(SyncConfigState(gistId = "g1", githubToken = "t1"))
         override val state: StateFlow<SyncConfigState> = _state
@@ -375,6 +432,28 @@ class SyncMergeUnitTest {
             finishedYear: Int?,
             updatedAtEpochMs: Long
         ) {}
+        override suspend fun updateBookOrganization(
+            bookHash: String,
+            genresJson: String?,
+            isFinished: Boolean,
+            finishedAtEpochMs: Long?,
+            finishedYear: Int?,
+            updatedAtEpochMs: Long
+        ) {
+            books[bookHash]?.let {
+                books[bookHash] = it.copy(
+                    genresJson = genresJson,
+                    isFinished = isFinished,
+                    finishedAtEpochMs = finishedAtEpochMs,
+                    finishedYear = finishedYear,
+                    updatedAtEpochMs = updatedAtEpochMs,
+                    needsSync = true
+                )
+            }
+        }
+        override suspend fun updateSuggestedGenres(bookHash: String, suggestedGenresJson: String?) {
+            books[bookHash]?.let { books[bookHash] = it.copy(suggestedGenresJson = suggestedGenresJson) }
+        }
         override suspend fun markBookStartedIfUnset(
             bookHash: String,
             startedAtEpochMs: Long,

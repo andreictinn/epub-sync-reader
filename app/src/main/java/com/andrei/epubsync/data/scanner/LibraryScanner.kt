@@ -8,6 +8,7 @@ import android.provider.DocumentsContract
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.FileFingerprintCacheEntity
 import com.andrei.epubsync.data.db.LibraryDao
+import com.andrei.epubsync.data.model.BookGenres
 import com.andrei.epubsync.diagnostics.DiagnosticsLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -167,13 +168,15 @@ class LibraryScanner(
                     EpubCoverCache.extractAndCacheCover(context, hash, fileUri)
                 }
                 val now = System.currentTimeMillis()
+                val suggestedJson = BookGenres.encodeGenres(meta.suggestedGenres)
                 val entity = if (existing != null) {
                     existing.copy(
                         title = title,
                         author = author ?: existing.author,
                         localUri = uriStr,
                         coverCachePath = coverPath,
-                        fileSizeBytes = size
+                        fileSizeBytes = size,
+                        suggestedGenresJson = existing.suggestedGenresJson ?: suggestedJson
                     )
                 } else {
                     BookEntity(
@@ -183,6 +186,7 @@ class LibraryScanner(
                         localUri = uriStr,
                         coverCachePath = coverPath,
                         fileSizeBytes = size,
+                        suggestedGenresJson = suggestedJson,
                         addedAtEpochMs = now,
                         updatedAtEpochMs = now,
                         needsSync = true
@@ -460,6 +464,7 @@ class LibraryScanner(
                     EpubCoverCache.extractAndCacheCover(context, hash, doc.uri)
                 }
                 val now = System.currentTimeMillis()
+                val suggestedJson = BookGenres.encodeGenres(meta.suggestedGenres)
 
                 val entity = if (existing != null) {
                     existing.copy(
@@ -467,7 +472,8 @@ class LibraryScanner(
                         author = meta.author ?: existing.author,
                         localUri = uriStr,
                         coverCachePath = coverPath,
-                        fileSizeBytes = doc.sizeBytes
+                        fileSizeBytes = doc.sizeBytes,
+                        suggestedGenresJson = existing.suggestedGenresJson ?: suggestedJson
                     )
                 } else {
                     BookEntity(
@@ -477,6 +483,7 @@ class LibraryScanner(
                         localUri = uriStr,
                         coverCachePath = coverPath,
                         fileSizeBytes = doc.sizeBytes,
+                        suggestedGenresJson = suggestedJson,
                         addedAtEpochMs = now,
                         updatedAtEpochMs = now,
                         needsSync = true

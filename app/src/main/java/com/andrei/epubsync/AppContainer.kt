@@ -39,7 +39,7 @@ class AppContainer(context: Context) {
         AppDatabase::class.java,
         "epub_sync.db"
     )
-        .addMigrations(AppDatabase.MIGRATION_1_2)
+        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
         .build()
 
     val syncPrefsStore = SyncPrefsStore(appContext)

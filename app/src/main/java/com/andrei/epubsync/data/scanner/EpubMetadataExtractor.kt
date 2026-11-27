@@ -2,6 +2,7 @@ package com.andrei.epubsync.data.scanner
 
 import android.content.ContentResolver
 import android.net.Uri
+import com.andrei.epubsync.data.model.BookGenres
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -11,7 +12,8 @@ import javax.xml.parsers.DocumentBuilderFactory
 
 data class ExtractedEpubMetadata(
     val title: String,
-    val author: String?
+    val author: String?,
+    val suggestedGenres: List<String> = emptyList()
 )
 
 object EpubMetadataExtractor {
@@ -33,7 +35,11 @@ object EpubMetadataExtractor {
                 rawAuthor = raw.author,
                 fallbackFileName = file.name
             )
-            ExtractedEpubMetadata(title = cleaned.title, author = cleaned.author)
+            ExtractedEpubMetadata(
+                title = cleaned.title,
+                author = cleaned.author,
+                suggestedGenres = raw.suggestedGenres
+            )
         }.getOrElse {
             val cleaned = MetadataNormalizer.normalize(fallbackTitle, null, file.name)
             ExtractedEpubMetadata(title = cleaned.title, author = cleaned.author)
@@ -65,7 +71,11 @@ object EpubMetadataExtractor {
                 rawAuthor = raw.author,
                 fallbackFileName = fallbackFileName
             )
-            ExtractedEpubMetadata(title = cleaned.title, author = cleaned.author)
+            ExtractedEpubMetadata(
+                title = cleaned.title,
+                author = cleaned.author,
+                suggestedGenres = raw.suggestedGenres
+            )
         }.getOrElse {
             val cleaned = MetadataNormalizer.normalize(fallbackTitle, null, fallbackFileName)
             ExtractedEpubMetadata(title = cleaned.title, author = cleaned.author)
@@ -146,10 +156,13 @@ object EpubMetadataExtractor {
                 ?: fallbackTitle
             val author = firstTagText(doc, "dc:creator")
                 ?: firstTagText(doc, "creator")
+            val rawSubjects = allTagTexts(doc, "dc:subject") + allTagTexts(doc, "subject")
+            val suggestedGenres = BookGenres.normalizeEpubSubjects(rawSubjects)
 
             ExtractedEpubMetadata(
                 title = title.trim().ifBlank { fallbackTitle },
-                author = author?.trim()?.takeIf { it.isNotBlank() }
+                author = author?.trim()?.takeIf { it.isNotBlank() },
+                suggestedGenres = suggestedGenres
             )
         }.getOrDefault(ExtractedEpubMetadata(title = fallbackTitle, author = null))
 
@@ -160,6 +173,16 @@ object EpubMetadataExtractor {
             if (!text.isNullOrBlank()) return text
         }
         return null
+    }
+
+    private fun allTagTexts(doc: org.w3c.dom.Document, tagName: String): List<String> {
+        val list = doc.getElementsByTagName(tagName)
+        val out = ArrayList<String>(list.length)
+        for (i in 0 until list.length) {
+            val text = list.item(i)?.textContent?.trim()
+            if (!text.isNullOrBlank()) out.add(text)
+        }
+        return out
     }
 
     private fun safeDocumentBuilder() = DocumentBuilderFactory.newInstance().apply {

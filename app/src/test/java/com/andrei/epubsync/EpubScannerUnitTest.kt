@@ -22,10 +22,11 @@ class EpubScannerUnitTest {
     }
 
     @Test
-    fun `extractFromStream reads OPF title and creator via container xml`() {
+    fun `extractFromStream reads OPF title, creator, and normalized dc subjects`() {
         val epubBytes = buildMinimalEpubZip(
             title = "The Left Hand of Darkness",
-            author = "Ursula K. Le Guin"
+            author = "Ursula K. Le Guin",
+            subjects = listOf("FIC028000", "FICTION / Science Fiction / Space Opera", "Classics")
         )
 
         val meta = EpubMetadataExtractor.extractFromStream(
@@ -35,6 +36,7 @@ class EpubScannerUnitTest {
 
         assertEquals("The Left Hand of Darkness", meta.title)
         assertEquals("Ursula K. Le Guin", meta.author)
+        assertEquals(listOf("Sci-Fi", "Classics", "Fiction"), meta.suggestedGenres)
     }
 
     @Test
@@ -55,7 +57,11 @@ class EpubScannerUnitTest {
         assertTrue(meta.author == null)
     }
 
-    private fun buildMinimalEpubZip(title: String, author: String): ByteArray {
+    private fun buildMinimalEpubZip(
+        title: String,
+        author: String,
+        subjects: List<String> = emptyList()
+    ): ByteArray {
         val containerXml = """
             <?xml version="1.0" encoding="UTF-8"?>
             <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -65,12 +71,14 @@ class EpubScannerUnitTest {
             </container>
         """.trimIndent()
 
+        val subjectXml = subjects.joinToString("\n                ") { "<dc:subject>$it</dc:subject>" }
         val contentOpf = """
             <?xml version="1.0" encoding="UTF-8"?>
             <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
               <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
                 <dc:title>$title</dc:title>
                 <dc:creator>$author</dc:creator>
+                $subjectXml
               </metadata>
             </package>
         """.trimIndent()

@@ -74,6 +74,30 @@ interface LibraryDao {
     @Query(
         """
         UPDATE books
+        SET genresJson = :genresJson,
+            isFinished = :isFinished,
+            finishedAtEpochMs = :finishedAtEpochMs,
+            finishedYear = :finishedYear,
+            updatedAtEpochMs = :updatedAtEpochMs,
+            needsSync = 1
+        WHERE bookHash = :bookHash
+        """
+    )
+    suspend fun updateBookOrganization(
+        bookHash: String,
+        genresJson: String?,
+        isFinished: Boolean,
+        finishedAtEpochMs: Long?,
+        finishedYear: Int?,
+        updatedAtEpochMs: Long
+    )
+
+    @Query("UPDATE books SET suggestedGenresJson = :suggestedGenresJson WHERE bookHash = :bookHash")
+    suspend fun updateSuggestedGenres(bookHash: String, suggestedGenresJson: String?)
+
+    @Query(
+        """
+        UPDATE books
         SET startedAtEpochMs = COALESCE(startedAtEpochMs, :startedAtEpochMs),
             updatedAtEpochMs = :updatedAtEpochMs,
             needsSync = 1

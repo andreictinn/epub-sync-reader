@@ -10,7 +10,10 @@ import androidx.lifecycle.viewModelScope
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.LibraryDao
 import com.andrei.epubsync.data.db.ReadingPositionEntity
+import com.andrei.epubsync.data.model.BookGenres
+import com.andrei.epubsync.data.model.genreList
 import com.andrei.epubsync.data.scanner.EpubCoverCache
+import com.andrei.epubsync.data.scanner.EpubMetadataExtractor
 import com.andrei.epubsync.data.scanner.LibraryScanner
 import com.andrei.epubsync.data.scanner.MetadataNormalizer
 import com.andrei.epubsync.data.scanner.ScanSummary
@@ -51,11 +54,19 @@ data class FilterCounts(
     val finished: Int = 0
 )
 
+const val YEAR_FILTER_UNDATED = 0
+
 data class LibraryUiState(
     val items: List<BookShelfItem> = emptyList(),
     val counts: FilterCounts = FilterCounts(),
     val activeFilter: ShelfFilter = ShelfFilter.ALL,
     val activeSort: ShelfSort = ShelfSort.RECENT,
+    val selectedGenre: String? = null,
+    val selectedYear: Int? = null,
+    val availableGenres: List<String> = emptyList(),
+    val customGenres: List<String> = emptyList(),
+    val availableYears: List<Int> = emptyList(),
+    val hasUndatedFinished: Boolean = false,
     val searchQuery: String = "",
     val isScanning: Boolean = false,
     val hasAllFilesAccess: Boolean = false,
@@ -74,6 +85,8 @@ class LibraryViewModel(
     private val searchQuery = MutableStateFlow("")
     private val activeFilter = MutableStateFlow(ShelfFilter.ALL)
     private val activeSort = MutableStateFlow(ShelfSort.RECENT)
+    private val selectedGenre = MutableStateFlow<String?>(null)
+    private val selectedYear = MutableStateFlow<Int?>(null)
     private val isScanning = MutableStateFlow(false)
     private val hasAllFilesAccess = MutableStateFlow(LibraryScanner.hasAllFilesAccess())
     private val lastScanSummary = MutableStateFlow<ScanSummary?>(null)
@@ -83,20 +96,36 @@ class LibraryViewModel(
         val query: String,
         val filter: ShelfFilter,
         val sort: ShelfSort,
+        val genre: String?,
+        val year: Int?,
         val scanning: Boolean,
         val allFiles: Boolean,
         val summary: ScanSummary?,
         val uriStr: String?
     )
 
+    private val categoryFilterFlow = combine(selectedGenre, selectedYear) { g, y -> g to y }
+
     private val controlsFlow = combine(
         searchQuery,
         activeFilter,
         activeSort,
-        isScanning,
-        combine(hasAllFilesAccess, lastScanSummary, folderUriString) { a, s, u -> Triple(a, s, u) }
-    ) { q, f, srt, scan, (allFiles, sum, uriStr) ->
-        ControlsTuple(q, f, srt, scan, allFiles, sum, uriStr)
+        categoryFilterFlow,
+        combine(isScanning, hasAllFilesAccess, lastScanSummary, folderUriString) { scan, allFiles, sum, uriStr ->
+            listOf(scan, allFiles, sum, uriStr)
+        }
+    ) { q, f, srt, (genre, year), misc ->
+        ControlsTuple(
+            query = q,
+            filter = f,
+            sort = srt,
+            genre = genre,
+            year = year,
+            scanning = misc[0] as Boolean,
+            allFiles = misc[1] as Boolean,
+            summary = misc[2] as ScanSummary?,
+            uriStr = misc[3] as String?
+        )
     }
 
     val uiState: StateFlow<LibraryUiState> = combine(
@@ -105,6 +134,7 @@ class LibraryViewModel(
         controlsFlow
     ) { books, positions, ctrl ->
         val posByHash = positions.associateBy { it.bookHash }
+        val genresByHash = books.associate { it.bookHash to it.genreList() }
 
         fun isActivelyReading(b: BookEntity): Boolean {
             if (b.isFinished) return false
@@ -119,6 +149,20 @@ class LibraryViewModel(
             finished = books.count { it.isFinished }
         )
 
+        val starterLower = BookGenres.STARTER_GENRES.map { it.lowercase() }.toSet()
+        val availableGenres = genresByHash.values
+            .flatten()
+            .let { BookGenres.dedupeGenres(it) }
+            .sortedBy { it.lowercase() }
+        val customGenres = availableGenres.filter { it.lowercase() !in starterLower }
+
+        val finishedBooks = books.filter { it.isFinished }
+        val availableYears = finishedBooks
+            .mapNotNull { it.finishedYear }
+            .distinct()
+            .sortedDescending()
+        val hasUndatedFinished = finishedBooks.any { it.finishedYear == null }
+
         val statusFiltered = when (ctrl.filter) {
             ShelfFilter.ALL -> books
             ShelfFilter.READING -> books.filter { isActivelyReading(it) }
@@ -126,13 +170,28 @@ class LibraryViewModel(
             ShelfFilter.FINISHED -> books.filter { it.isFinished }
         }
 
-        val searchFiltered = if (ctrl.query.isBlank()) {
+        val genreFiltered = if (ctrl.genre == null) {
             statusFiltered
         } else {
+            statusFiltered.filter { book ->
+                genresByHash[book.bookHash].orEmpty().any { it.equals(ctrl.genre, ignoreCase = true) }
+            }
+        }
+
+        val yearFiltered = when (val y = ctrl.year) {
+            null -> genreFiltered
+            YEAR_FILTER_UNDATED -> genreFiltered.filter { it.isFinished && it.finishedYear == null }
+            else -> genreFiltered.filter { it.isFinished && it.finishedYear == y }
+        }
+
+        val searchFiltered = if (ctrl.query.isBlank()) {
+            yearFiltered
+        } else {
             val q = ctrl.query.trim().lowercase()
-            statusFiltered.filter {
-                it.title.lowercase().contains(q) ||
-                    (it.author?.lowercase()?.contains(q) == true)
+            yearFiltered.filter { book ->
+                book.title.lowercase().contains(q) ||
+                    (book.author?.lowercase()?.contains(q) == true) ||
+                    genresByHash[book.bookHash].orEmpty().any { it.lowercase().contains(q) }
             }
         }
 
@@ -153,6 +212,12 @@ class LibraryViewModel(
             counts = counts,
             activeFilter = ctrl.filter,
             activeSort = ctrl.sort,
+            selectedGenre = ctrl.genre,
+            selectedYear = ctrl.year,
+            availableGenres = availableGenres,
+            customGenres = customGenres,
+            availableYears = availableYears,
+            hasUndatedFinished = hasUndatedFinished,
             searchQuery = ctrl.query,
             isScanning = ctrl.scanning,
             hasAllFilesAccess = ctrl.allFiles,
@@ -253,6 +318,19 @@ class LibraryViewModel(
         activeSort.value = sort
     }
 
+    fun onGenreFilterSelected(genre: String?) {
+        selectedGenre.value = genre
+    }
+
+    fun onYearFilterSelected(year: Int?) {
+        selectedYear.value = year
+    }
+
+    fun clearCategoryFilters() {
+        selectedGenre.value = null
+        selectedYear.value = null
+    }
+
     fun onFolderSelected(uri: Uri) {
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
         try {
@@ -308,6 +386,56 @@ class LibraryViewModel(
                 "Book '${book.title}' marked finished=$nextFinished (year=${year ?: "none"})"
             )
             onRequestBackgroundSync()
+        }
+    }
+
+    fun saveBookOrganization(
+        book: BookEntity,
+        genres: List<String>,
+        isFinished: Boolean,
+        finishedYear: Int?
+    ) {
+        viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
+            val resolvedFinished = isFinished || finishedYear != null
+            val resolvedYear = if (resolvedFinished) finishedYear else null
+            val resolvedFinishedMs = when {
+                !resolvedFinished -> null
+                book.finishedAtEpochMs != null -> book.finishedAtEpochMs
+                else -> nowMs
+            }
+            val encodedGenres = BookGenres.encodeGenres(genres)
+            libraryDao.updateBookOrganization(
+                bookHash = book.bookHash,
+                genresJson = encodedGenres,
+                isFinished = resolvedFinished,
+                finishedAtEpochMs = resolvedFinishedMs,
+                finishedYear = resolvedYear,
+                updatedAtEpochMs = nowMs
+            )
+            DiagnosticsLogger.log(
+                "INFO",
+                "LibraryViewModel",
+                "Organized '${book.title}': genres=${BookGenres.dedupeGenres(genres)}, finished=$resolvedFinished, year=${resolvedYear ?: "none"}"
+            )
+            onRequestBackgroundSync()
+        }
+    }
+
+    fun ensureSuggestedGenresLoaded(book: BookEntity) {
+        if (book.suggestedGenresJson != null) return
+        val rawUri = book.localUri ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val appContext = getApplication<Application>()
+            val uri = Uri.parse(rawUri)
+            val fallbackName = Uri.decode(rawUri).substringAfterLast('/').substringAfterLast(':')
+            val meta = EpubMetadataExtractor.extractFromUri(
+                contentResolver = appContext.contentResolver,
+                uri = uri,
+                fallbackFileName = fallbackName.ifBlank { book.title }
+            )
+            val encoded = BookGenres.encodeGenres(meta.suggestedGenres) ?: "[]"
+            libraryDao.updateSuggestedGenres(book.bookHash, encoded)
         }
     }
 

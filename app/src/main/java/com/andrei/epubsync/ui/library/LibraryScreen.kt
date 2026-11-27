@@ -14,6 +14,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +31,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
@@ -39,10 +42,13 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -52,12 +58,22 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,10 +89,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.andrei.epubsync.data.db.BookEntity
+import com.andrei.epubsync.data.model.genreList
 import com.andrei.epubsync.data.scanner.EpubCoverCache
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.LocalDate
 
 private fun launchAllFilesAccessSettings(context: Context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -108,6 +127,20 @@ fun LibraryScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+
+    var editingBookSnapshot by remember { mutableStateOf<BookEntity?>(null) }
+    var showGenreMenu by remember { mutableStateOf(false) }
+    var showYearMenu by remember { mutableStateOf(false) }
+
+    val activeEditingBook = editingBookSnapshot?.let { snap ->
+        state.items.firstOrNull { it.book.bookHash == snap.bookHash }?.book ?: snap
+    }
+
+    LaunchedEffect(activeEditingBook?.bookHash) {
+        activeEditingBook?.let { viewModel.ensureSuggestedGenresLoaded(it) }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -128,6 +161,7 @@ fun LibraryScreen(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -256,7 +290,7 @@ fun LibraryScreen(
                 value = state.searchQuery,
                 onValueChange = viewModel::onSearchQueryChanged,
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                placeholder = { Text("Search by title or author...") },
+                placeholder = { Text("Search by title, author, or genre...") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -285,7 +319,97 @@ fun LibraryScreen(
                     )
                 }
 
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(4.dp))
+
+                if (state.availableGenres.isNotEmpty() || state.selectedGenre != null) {
+                    Box {
+                        FilterChip(
+                            selected = state.selectedGenre != null,
+                            onClick = { showGenreMenu = true },
+                            label = { Text(state.selectedGenre?.let { "Genre: $it" } ?: "Genre: All") },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.ArrowDropDown,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        )
+                        DropdownMenu(
+                            expanded = showGenreMenu,
+                            onDismissRequest = { showGenreMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("All genres") },
+                                onClick = {
+                                    viewModel.onGenreFilterSelected(null)
+                                    showGenreMenu = false
+                                }
+                            )
+                            state.availableGenres.forEach { genre ->
+                                DropdownMenuItem(
+                                    text = { Text(genre) },
+                                    onClick = {
+                                        viewModel.onGenreFilterSelected(genre)
+                                        showGenreMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (state.availableYears.isNotEmpty() || state.hasUndatedFinished || state.selectedYear != null) {
+                    Box {
+                        val yearLabel = when (val y = state.selectedYear) {
+                            null -> "Year: All"
+                            YEAR_FILTER_UNDATED -> "Year: Undated"
+                            else -> "Year: $y"
+                        }
+                        FilterChip(
+                            selected = state.selectedYear != null,
+                            onClick = { showYearMenu = true },
+                            label = { Text(yearLabel) },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.ArrowDropDown,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        )
+                        DropdownMenu(
+                            expanded = showYearMenu,
+                            onDismissRequest = { showYearMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("All years") },
+                                onClick = {
+                                    viewModel.onYearFilterSelected(null)
+                                    showYearMenu = false
+                                }
+                            )
+                            state.availableYears.forEach { year ->
+                                DropdownMenuItem(
+                                    text = { Text(year.toString()) },
+                                    onClick = {
+                                        viewModel.onYearFilterSelected(year)
+                                        showYearMenu = false
+                                    }
+                                )
+                            }
+                            if (state.hasUndatedFinished) {
+                                DropdownMenuItem(
+                                    text = { Text("Undated") },
+                                    onClick = {
+                                        viewModel.onYearFilterSelected(YEAR_FILTER_UNDATED)
+                                        showYearMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
 
                 val nextSort = when (state.activeSort) {
                     ShelfSort.RECENT -> ShelfSort.TITLE
@@ -318,6 +442,11 @@ fun LibraryScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (state.selectedGenre != null || state.selectedYear != null) {
+                            OutlinedButton(onClick = { viewModel.clearCategoryFilters() }) {
+                                Text("Clear genre & year filters")
+                            }
+                        }
                         if (state.counts.all == 0 && !state.hasAllFilesAccess) {
                             Button(onClick = { launchAllFilesAccessSettings(context) }) {
                                 Text("Enable Whole-Device Scan")
@@ -337,22 +466,63 @@ fun LibraryScreen(
                         BookCard(
                             item = item,
                             onOpen = { onOpenBook(item.book) },
-                            onToggleFinished = { viewModel.toggleBookFinished(item.book) }
+                            onOrganize = { editingBookSnapshot = item.book },
+                            onCheckmarkClick = {
+                                if (item.book.isFinished) {
+                                    editingBookSnapshot = item.book
+                                } else {
+                                    viewModel.toggleBookFinished(item.book)
+                                    val yearNow = LocalDate.now().year
+                                    coroutineScope.launch {
+                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                        val res = snackbarHostState.showSnackbar(
+                                            message = "Marked finished ($yearNow)",
+                                            actionLabel = "Change year",
+                                            duration = SnackbarDuration.Short
+                                        )
+                                        if (res == SnackbarResult.ActionPerformed) {
+                                            editingBookSnapshot = item.book.copy(
+                                                isFinished = true,
+                                                finishedYear = yearNow
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         )
                     }
                 }
             }
         }
     }
+
+    activeEditingBook?.let { bookToEdit ->
+        BookOrganizeSheet(
+            book = bookToEdit,
+            customGenres = state.customGenres,
+            onDismiss = { editingBookSnapshot = null },
+            onSave = { genres, isFinished, finishedYear ->
+                viewModel.saveBookOrganization(
+                    book = bookToEdit,
+                    genres = genres,
+                    isFinished = isFinished,
+                    finishedYear = finishedYear
+                )
+            }
+        )
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BookCard(
     item: BookShelfItem,
     onOpen: () -> Unit,
-    onToggleFinished: () -> Unit
+    onOrganize: () -> Unit,
+    onCheckmarkClick: () -> Unit
 ) {
     val book = item.book
+    val genres = remember(book.genresJson) { book.genreList() }
     val progress = (item.position?.progression ?: 0.0).coerceIn(0.0, 1.0)
     val hasLocalFile = !book.localUri.isNullOrBlank()
 
@@ -434,19 +604,63 @@ private fun BookCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    IconButton(
-                        onClick = onToggleFinished,
-                        modifier = Modifier.size(36.dp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onOrganize,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = "Edit Genre & Year Read",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onCheckmarkClick,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (book.isFinished) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
+                                contentDescription = if (book.isFinished) "Edit Year Read" else "Mark Finished",
+                                tint = if (book.isFinished) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outline
+                                }
+                            )
+                        }
+                    }
+                }
+
+                if (genres.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(
-                            imageVector = if (book.isFinished) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
-                            contentDescription = "Toggle Finished",
-                            tint = if (book.isFinished) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.outline
+                        genres.take(3).forEach { genre ->
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
+                            ) {
+                                Text(
+                                    text = genre,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
                             }
-                        )
+                        }
+                        if (genres.size > 3) {
+                            Text(
+                                text = "+${genres.size - 3}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.CenterVertically)
+                            )
+                        }
                     }
                 }
 
@@ -462,7 +676,7 @@ private fun BookCard(
                     ) {
                         Text(
                             text = when {
-                                book.isFinished -> "Finished" + (book.finishedYear?.let { " ($it)" } ?: "")
+                                book.isFinished -> book.finishedYear?.let { "Finished ($it)" } ?: "Finished (Undated)"
                                 else -> "${"%.1f".format(progress * 100)}% read"
                             },
                             style = MaterialTheme.typography.labelSmall,
