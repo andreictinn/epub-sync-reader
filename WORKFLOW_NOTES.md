@@ -1,7 +1,7 @@
 # AI App Development — Workflow & Kaizen Log
 
 **Owner:** Andrei Constantin  
-**Project:** Local-First EPUB Sync Reader (Android: Pixel 11 Pro & Fire Max 11 + PC LAN Sync)  
+**Project:** Vellum — Local-First EPUB Sync Reader (Android: Pixel 11 Pro & Fire Max 11 + Private Gist Sync)  
 **Started:** 2026-11-26
 
 ---
@@ -53,11 +53,16 @@
 15. **"Deduplicated" Must Mean the Same Thing in Every Tool:**
    - *Observation:* My USB clean-up de-duplicated by exact hash *and* title match, but the in-app scanner only knows exact SHA-256. The whole-device scanner then re-indexed edition duplicates (and some genuinely new books from folders my script never searched), so Gist (319) no longer matches the laptop master (299).
    - *Rule:* Define the dedupe rule once, implement it in one place, and re-run an inventory diff after any change to a scanner.
-16. **Test Coverage Claims Need Checking Against the Tests:** `SyncMergeUnitTest` never calls `SyncEngine.syncNow`, so the most critical merge logic had no real test even though earlier summaries called sync "unit-tested". Add a real engine test (fake DAO + in-memory adapter) before relying on sync for more data.
+16. **Test Coverage Claims Need Checking Against the Tests (Resolved):** `SyncMergeUnitTest` originally didn't call `SyncEngine.syncNow`. It now runs full end-to-end `SyncEngine.syncNow` tests (including schema-version gating, rename propagation, and tombstone deletion).
 17. **Explicit Room Schema Migrations + Readium Custom Typography Gotchas (`v0.3.0`):**
-    - *Database Safety:* Never rely on `fallbackToDestructiveMigration()` once real reading sessions exist on devices. Writing an explicit `MIGRATION_1_2` (`ALTER TABLE` for nullable columns + `CREATE TABLE IF NOT EXISTS reader_annotations`) with Room KSP schema JSON export (`schemas/.../2.json`) upgrades installed devices in place without losing local state.
+    - *Database Safety:* Never rely on `fallbackToDestructiveMigration()` once real reading sessions exist on devices. Writing explicit migrations (`MIGRATION_1_2`, `MIGRATION_2_3`) with Room KSP schema JSON export upgrades installed devices in place without losing local state.
     - *Readium `@font-face` Rule:* Bundling open SIL OFL fonts (`Literata`, `Atkinson Hyperlegible`) in `assets/fonts/*` requires both `EpubNavigatorFragment.Configuration(servedAssets = listOf("fonts/*"))` *and* setting `publisherStyles = false` on `EpubPreferences` whenever a custom `fontFamily` is active; otherwise publisher CSS overrides the user's chosen font.
     - *Individuated Font Experiment:* Because research shows ~35% WPM spread across fonts per individual with poor self-prediction, splitting reading sessions cleanly on mid-session font changes (`switchFontMidSession`) lets the app measure actual per-font WPM from normal reading rather than guessing.
+18. **Vellum Rebrand, Synthetic Book Pages, Persistent Diagnostics & Safe Rename/Delete (2026-12-02):**
+    - *Branding Without Data Loss:* Changed user-facing display name to **Vellum** while keeping `applicationId = "com.andrei.epubsync"` unchanged so Pixel and Fire Max 11 upgrade in place without losing Room DB or sync credentials.
+    - *Deterministic Book Pages:* Built `BookPageIndex` from Readium's `positionsByReadingOrder()` (stable across font sizes, devices, and Scroll/Paged modes), surfacing pages in a tap-to-cycle passive footer (hidden in Full Screen), live slider scrubbing, chapter pages remaining, and TOC/Marks sheets.
+    - *Observability:* Upgraded `DiagnosticsLogger` to mirror to Android `logcat` (`EpubSync/*`) and persist to a rotating `files/diagnostics.log` pullable via `adb run-as`.
+    - *Safe Rename & Delete:* Preserved user-edited titles/authors on scanner cache misses in both whole-device and SAF scan paths, warned on title+author dedupe collisions, routed deletes through `/Books/.trash` + `deletedBookHashes` tombstones, and added **"Remove File Only (Keep History)"** for Finished books so storage cleanup never erodes reading stats.
 
 ---
 
