@@ -11,7 +11,9 @@ import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.LibraryDao
 import com.andrei.epubsync.data.db.ReadingPositionEntity
 import com.andrei.epubsync.data.model.BookGenres
+import com.andrei.epubsync.data.model.BookRatingTags
 import com.andrei.epubsync.data.model.genreList
+import com.andrei.epubsync.data.model.ratingTagList
 import com.andrei.epubsync.data.scanner.EpubCoverCache
 import com.andrei.epubsync.data.scanner.EpubMetadataExtractor
 import com.andrei.epubsync.data.scanner.LibraryScanner
@@ -34,13 +36,23 @@ enum class ShelfFilter(val label: String) {
     ALL("All"),
     READING("Reading"),
     UNREAD("Unread"),
-    FINISHED("Finished")
+    FINISHED("Finished"),
+    DNF("DNF")
 }
 
 enum class ShelfSort(val label: String) {
     RECENT("Recent"),
     TITLE("Title"),
-    AUTHOR("Author")
+    AUTHOR("Author"),
+    RATING("Rating")
+}
+
+enum class RatingFilter(val label: String) {
+    ALL("All ratings"),
+    FAVORITES("4–5★"),
+    FIVE_STAR("5★ only"),
+    RATED("Rated"),
+    UNRATED_FINISHED("Unrated finished")
 }
 
 data class BookShelfItem(
@@ -52,7 +64,8 @@ data class FilterCounts(
     val all: Int = 0,
     val reading: Int = 0,
     val unread: Int = 0,
-    val finished: Int = 0
+    val finished: Int = 0,
+    val dnf: Int = 0
 )
 
 const val YEAR_FILTER_UNDATED = 0
@@ -64,6 +77,8 @@ data class LibraryUiState(
     val activeSort: ShelfSort = ShelfSort.RECENT,
     val selectedGenre: String? = null,
     val selectedYear: Int? = null,
+    val selectedRatingFilter: RatingFilter = RatingFilter.ALL,
+    val hasRatedBooks: Boolean = false,
     val availableGenres: List<String> = emptyList(),
     val customGenres: List<String> = emptyList(),
     val availableYears: List<Int> = emptyList(),
@@ -89,6 +104,7 @@ class LibraryViewModel(
     private val activeSort = MutableStateFlow(ShelfSort.RECENT)
     private val selectedGenre = MutableStateFlow<String?>(null)
     private val selectedYear = MutableStateFlow<Int?>(null)
+    private val selectedRatingFilter = MutableStateFlow(RatingFilter.ALL)
     private val isScanning = MutableStateFlow(false)
     private val hasAllFilesAccess = MutableStateFlow(LibraryScanner.hasAllFilesAccess())
     private val lastScanSummary = MutableStateFlow<ScanSummary?>(null)
@@ -100,13 +116,18 @@ class LibraryViewModel(
         val sort: ShelfSort,
         val genre: String?,
         val year: Int?,
+        val ratingFilter: RatingFilter,
         val scanning: Boolean,
         val allFiles: Boolean,
         val summary: ScanSummary?,
         val uriStr: String?
     )
 
-    private val categoryFilterFlow = combine(selectedGenre, selectedYear) { g, y -> g to y }
+    private val categoryFilterFlow = combine(
+        selectedGenre,
+        selectedYear,
+        selectedRatingFilter
+    ) { g, y, r -> Triple(g, y, r) }
 
     private val controlsFlow = combine(
         searchQuery,
@@ -116,13 +137,14 @@ class LibraryViewModel(
         combine(isScanning, hasAllFilesAccess, lastScanSummary, folderUriString) { scan, allFiles, sum, uriStr ->
             listOf(scan, allFiles, sum, uriStr)
         }
-    ) { q, f, srt, (genre, year), misc ->
+    ) { q, f, srt, (genre, year, ratingFilter), misc ->
         ControlsTuple(
             query = q,
             filter = f,
             sort = srt,
             genre = genre,
             year = year,
+            ratingFilter = ratingFilter,
             scanning = misc[0] as Boolean,
             allFiles = misc[1] as Boolean,
             summary = misc[2] as ScanSummary?,
@@ -137,9 +159,10 @@ class LibraryViewModel(
     ) { books, positions, ctrl ->
         val posByHash = positions.associateBy { it.bookHash }
         val genresByHash = books.associate { it.bookHash to it.genreList() }
+        val ratingTagsByHash = books.associate { it.bookHash to it.ratingTagList() }
 
         fun isActivelyReading(b: BookEntity): Boolean {
-            if (b.isFinished) return false
+            if (b.isFinished || b.isDnf) return false
             val prog = posByHash[b.bookHash]?.progression ?: 0.0
             return prog > 0.005 || b.startedAtEpochMs != null
         }
@@ -147,8 +170,9 @@ class LibraryViewModel(
         val counts = FilterCounts(
             all = books.size,
             reading = books.count { isActivelyReading(it) },
-            unread = books.count { !it.isFinished && !isActivelyReading(it) },
-            finished = books.count { it.isFinished }
+            unread = books.count { !it.isFinished && !it.isDnf && !isActivelyReading(it) },
+            finished = books.count { it.isFinished },
+            dnf = books.count { !it.isFinished && it.isDnf }
         )
 
         val starterLower = BookGenres.STARTER_GENRES.map { it.lowercase() }.toSet()
@@ -164,12 +188,14 @@ class LibraryViewModel(
             .distinct()
             .sortedDescending()
         val hasUndatedFinished = finishedBooks.any { it.finishedYear == null }
+        val hasRatedBooks = books.any { it.rating != null }
 
         val statusFiltered = when (ctrl.filter) {
             ShelfFilter.ALL -> books
             ShelfFilter.READING -> books.filter { isActivelyReading(it) }
-            ShelfFilter.UNREAD -> books.filter { !it.isFinished && !isActivelyReading(it) }
+            ShelfFilter.UNREAD -> books.filter { !it.isFinished && !it.isDnf && !isActivelyReading(it) }
             ShelfFilter.FINISHED -> books.filter { it.isFinished }
+            ShelfFilter.DNF -> books.filter { !it.isFinished && it.isDnf }
         }
 
         val genreFiltered = if (ctrl.genre == null) {
@@ -186,14 +212,23 @@ class LibraryViewModel(
             else -> genreFiltered.filter { it.isFinished && it.finishedYear == y }
         }
 
+        val ratingFiltered = when (ctrl.ratingFilter) {
+            RatingFilter.ALL -> yearFiltered
+            RatingFilter.FAVORITES -> yearFiltered.filter { (it.rating ?: 0) >= 4 }
+            RatingFilter.FIVE_STAR -> yearFiltered.filter { it.rating == 5 }
+            RatingFilter.RATED -> yearFiltered.filter { it.rating != null }
+            RatingFilter.UNRATED_FINISHED -> yearFiltered.filter { it.isFinished && it.rating == null }
+        }
+
         val searchFiltered = if (ctrl.query.isBlank()) {
-            yearFiltered
+            ratingFiltered
         } else {
             val q = ctrl.query.trim().lowercase()
-            yearFiltered.filter { book ->
+            ratingFiltered.filter { book ->
                 book.title.lowercase().contains(q) ||
                     (book.author?.lowercase()?.contains(q) == true) ||
-                    genresByHash[book.bookHash].orEmpty().any { it.lowercase().contains(q) }
+                    genresByHash[book.bookHash].orEmpty().any { it.lowercase().contains(q) } ||
+                    ratingTagsByHash[book.bookHash].orEmpty().any { it.lowercase().contains(q) }
             }
         }
 
@@ -207,6 +242,10 @@ class LibraryViewModel(
                 compareBy<BookEntity> { it.author?.lowercase() ?: "\uFFFF" }
                     .thenBy { it.title.lowercase() }
             )
+            ShelfSort.RATING -> searchFiltered.sortedWith(
+                compareByDescending<BookEntity> { it.rating ?: 0 }
+                    .thenBy { it.title.lowercase() }
+            )
         }
 
         LibraryUiState(
@@ -216,6 +255,8 @@ class LibraryViewModel(
             activeSort = ctrl.sort,
             selectedGenre = ctrl.genre,
             selectedYear = ctrl.year,
+            selectedRatingFilter = ctrl.ratingFilter,
+            hasRatedBooks = hasRatedBooks,
             availableGenres = availableGenres,
             customGenres = customGenres,
             availableYears = availableYears,
@@ -328,9 +369,14 @@ class LibraryViewModel(
         selectedYear.value = year
     }
 
+    fun onRatingFilterSelected(filter: RatingFilter) {
+        selectedRatingFilter.value = filter
+    }
+
     fun clearCategoryFilters() {
         selectedGenre.value = null
         selectedYear.value = null
+        selectedRatingFilter.value = RatingFilter.ALL
     }
 
     fun onFolderSelected(uri: Uri) {
@@ -393,24 +439,34 @@ class LibraryViewModel(
 
     fun saveBookOrganization(
         book: BookEntity,
-        title: String = book.title,
-        author: String? = book.author,
-        genres: List<String>,
-        isFinished: Boolean,
-        finishedYear: Int?
+        update: BookOrganizationSave
     ) {
         viewModelScope.launch {
             val nowMs = System.currentTimeMillis()
-            val resolvedTitle = title.trim().ifBlank { book.title }
-            val resolvedAuthor = author?.trim()?.takeIf { it.isNotBlank() }
-            val resolvedFinished = isFinished || finishedYear != null
-            val resolvedYear = if (resolvedFinished) finishedYear else null
+            val resolvedTitle = update.title.trim().ifBlank { book.title }
+            val resolvedAuthor = update.author?.trim()?.takeIf { it.isNotBlank() }
+            val resolvedFinished = update.isFinished || update.finishedYear != null
+            val resolvedYear = if (resolvedFinished) update.finishedYear else null
             val resolvedFinishedMs = when {
                 !resolvedFinished -> null
                 book.finishedAtEpochMs != null -> book.finishedAtEpochMs
                 else -> nowMs
             }
-            val encodedGenres = BookGenres.encodeGenres(genres)
+            val resolvedDnf = !resolvedFinished && update.isDnf
+            val resolvedDnfMs = when {
+                !resolvedDnf -> null
+                book.dnfAtEpochMs != null -> book.dnfAtEpochMs
+                else -> nowMs
+            }
+            val resolvedRating = BookRatingTags.normalizeRating(update.rating)
+            val resolvedRatedAtMs = when {
+                resolvedRating == null -> null
+                resolvedRating == book.rating && book.ratedAtEpochMs != null -> book.ratedAtEpochMs
+                else -> nowMs
+            }
+            val encodedGenres = BookGenres.encodeGenres(update.genres)
+            val encodedRatingTags = BookRatingTags.encodeTags(update.ratingTags)
+
             libraryDao.updateBookDetailsAndOrganization(
                 bookHash = book.bookHash,
                 title = resolvedTitle,
@@ -419,12 +475,65 @@ class LibraryViewModel(
                 isFinished = resolvedFinished,
                 finishedAtEpochMs = resolvedFinishedMs,
                 finishedYear = resolvedYear,
+                isDnf = resolvedDnf,
+                dnfAtEpochMs = resolvedDnfMs,
+                rating = resolvedRating,
+                ratedAtEpochMs = resolvedRatedAtMs,
+                ratingTagsJson = encodedRatingTags,
                 updatedAtEpochMs = nowMs
             )
             DiagnosticsLogger.log(
                 "INFO",
                 "LibraryViewModel",
-                "Updated '$resolvedTitle' (author=${resolvedAuthor ?: "none"}): genres=${BookGenres.dedupeGenres(genres)}, finished=$resolvedFinished, year=${resolvedYear ?: "none"}"
+                "Updated '$resolvedTitle': finished=$resolvedFinished, dnf=$resolvedDnf, rating=${resolvedRating ?: "none"}, tags=${BookRatingTags.sanitizeTags(update.ratingTags)}"
+            )
+            onRequestBackgroundSync()
+        }
+    }
+
+    fun saveQuickRatingAndFinish(
+        book: BookEntity,
+        rating: Int?,
+        ratingTags: List<String>,
+        markFinished: Boolean = true
+    ) {
+        viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
+            val resolvedFinished = markFinished || book.isFinished
+            val resolvedFinishedMs = when {
+                !resolvedFinished -> null
+                book.finishedAtEpochMs != null -> book.finishedAtEpochMs
+                else -> nowMs
+            }
+            val resolvedYear = when {
+                !resolvedFinished -> null
+                book.finishedYear != null -> book.finishedYear
+                else -> Instant.ofEpochMilli(resolvedFinishedMs ?: nowMs)
+                    .atZone(ZoneId.systemDefault())
+                    .year
+            }
+            val resolvedRating = BookRatingTags.normalizeRating(rating)
+            val resolvedRatedAtMs = when {
+                resolvedRating == null -> null
+                resolvedRating == book.rating && book.ratedAtEpochMs != null -> book.ratedAtEpochMs
+                else -> nowMs
+            }
+            val encodedTags = BookRatingTags.encodeTags(ratingTags)
+
+            libraryDao.updateBookRatingAndFinish(
+                bookHash = book.bookHash,
+                isFinished = resolvedFinished,
+                finishedAtEpochMs = resolvedFinishedMs,
+                finishedYear = resolvedYear,
+                rating = resolvedRating,
+                ratedAtEpochMs = resolvedRatedAtMs,
+                ratingTagsJson = encodedTags,
+                updatedAtEpochMs = nowMs
+            )
+            DiagnosticsLogger.log(
+                "INFO",
+                "LibraryViewModel",
+                "Quick-rated '${book.title}': finished=$resolvedFinished, rating=${resolvedRating ?: "none"}, tags=${BookRatingTags.sanitizeTags(ratingTags)}"
             )
             onRequestBackgroundSync()
         }

@@ -13,7 +13,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AnnotationEntity::class,
         FileFingerprintCacheEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -56,6 +56,16 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE books ADD COLUMN genresJson TEXT")
                 db.execSQL("ALTER TABLE books ADD COLUMN suggestedGenresJson TEXT")
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE books ADD COLUMN rating INTEGER")
+                db.execSQL("ALTER TABLE books ADD COLUMN ratedAtEpochMs INTEGER")
+                db.execSQL("ALTER TABLE books ADD COLUMN ratingTagsJson TEXT")
+                db.execSQL("ALTER TABLE books ADD COLUMN isDnf INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE books ADD COLUMN dnfAtEpochMs INTEGER")
             }
         }
     }

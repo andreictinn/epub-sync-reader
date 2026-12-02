@@ -7,12 +7,14 @@ import com.andrei.epubsync.data.db.ReadingPositionEntity
 import com.andrei.epubsync.data.db.ReadingSessionEntity
 import com.andrei.epubsync.data.model.AnnotationSyncPayload
 import com.andrei.epubsync.data.model.BookGenres
+import com.andrei.epubsync.data.model.BookRatingTags
 import com.andrei.epubsync.data.model.BookSyncPayload
 import com.andrei.epubsync.data.model.ReadingPositionPayload
 import com.andrei.epubsync.data.model.ReadingSessionPayload
 import com.andrei.epubsync.data.model.SyncBundlePayload
 import com.andrei.epubsync.data.model.SyncResult
 import com.andrei.epubsync.data.model.genreList
+import com.andrei.epubsync.data.model.ratingTagList
 import com.andrei.epubsync.diagnostics.DiagnosticsLogger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -99,6 +101,9 @@ class SyncEngine(
                 if (rBook.bookHash in allTombstones) continue
                 val local = localBooksByHash[rBook.bookHash]
                 if (local == null) {
+                    val sanitizedFinished = rBook.isFinished
+                    val sanitizedDnf = !sanitizedFinished && rBook.isDnf
+                    val sanitizedRating = BookRatingTags.normalizeRating(rBook.rating)
                     val inserted = BookEntity(
                         bookHash = rBook.bookHash,
                         title = rBook.title,
@@ -107,11 +112,16 @@ class SyncEngine(
                         coverCachePath = null,
                         fileSizeBytes = rBook.fileSizeBytes,
                         estimatedTotalWords = rBook.estimatedTotalWords,
-                        isFinished = rBook.isFinished,
+                        isFinished = sanitizedFinished,
                         startedAtEpochMs = rBook.startedAtEpochMs,
-                        finishedAtEpochMs = rBook.finishedAtEpochMs,
-                        finishedYear = rBook.finishedYear,
+                        finishedAtEpochMs = if (sanitizedFinished) rBook.finishedAtEpochMs else null,
+                        finishedYear = if (sanitizedFinished) rBook.finishedYear else null,
                         genresJson = BookGenres.encodeGenres(rBook.genres),
+                        rating = sanitizedRating,
+                        ratedAtEpochMs = if (sanitizedRating != null) rBook.ratedAtEpochMs else null,
+                        ratingTagsJson = BookRatingTags.encodeTags(rBook.ratingTags),
+                        isDnf = sanitizedDnf,
+                        dnfAtEpochMs = if (sanitizedDnf) rBook.dnfAtEpochMs else null,
                         addedAtEpochMs = rBook.addedAtEpochMs,
                         updatedAtEpochMs = rBook.updatedAtEpochMs,
                         needsSync = false
@@ -132,15 +142,45 @@ class SyncEngine(
                     } else {
                         local.author ?: rBook.author
                     }
+                    val nextFinished = if (remoteNewer) rBook.isFinished else local.isFinished
+                    val nextDnf = if (nextFinished) {
+                        false
+                    } else if (remoteNewer) {
+                        rBook.isDnf
+                    } else {
+                        local.isDnf
+                    }
+                    val nextRating = if (remoteNewer) {
+                        BookRatingTags.normalizeRating(rBook.rating)
+                    } else {
+                        BookRatingTags.normalizeRating(local.rating)
+                    }
+                    val nextRatedAt = if (nextRating == null) {
+                        null
+                    } else if (remoteNewer) {
+                        rBook.ratedAtEpochMs
+                    } else {
+                        local.ratedAtEpochMs
+                    }
+                    val nextRatingTagsJson = if (remoteNewer) {
+                        BookRatingTags.encodeTags(rBook.ratingTags)
+                    } else {
+                        local.ratingTagsJson
+                    }
                     val merged = local.copy(
                         title = nextTitle,
                         author = nextAuthor,
                         estimatedTotalWords = local.estimatedTotalWords ?: rBook.estimatedTotalWords,
                         startedAtEpochMs = earliestStart,
-                        isFinished = if (remoteNewer) rBook.isFinished else local.isFinished,
-                        finishedAtEpochMs = if (remoteNewer) rBook.finishedAtEpochMs else local.finishedAtEpochMs,
-                        finishedYear = if (remoteNewer) rBook.finishedYear else local.finishedYear,
+                        isFinished = nextFinished,
+                        finishedAtEpochMs = if (!nextFinished) null else if (remoteNewer) rBook.finishedAtEpochMs else local.finishedAtEpochMs,
+                        finishedYear = if (!nextFinished) null else if (remoteNewer) rBook.finishedYear else local.finishedYear,
                         genresJson = if (remoteNewer) BookGenres.encodeGenres(rBook.genres) else local.genresJson,
+                        rating = nextRating,
+                        ratedAtEpochMs = nextRatedAt,
+                        ratingTagsJson = nextRatingTagsJson,
+                        isDnf = nextDnf,
+                        dnfAtEpochMs = if (!nextDnf) null else if (remoteNewer) rBook.dnfAtEpochMs else local.dnfAtEpochMs,
                         updatedAtEpochMs = maxOf(local.updatedAtEpochMs, rBook.updatedAtEpochMs),
                         needsSync = if (remoteNewer) false else local.needsSync
                     )
@@ -281,6 +321,11 @@ class SyncEngine(
                                 finishedAtEpochMs = b.finishedAtEpochMs,
                                 finishedYear = b.finishedYear,
                                 genres = b.genreList(),
+                                rating = BookRatingTags.normalizeRating(b.rating),
+                                ratedAtEpochMs = b.ratedAtEpochMs,
+                                ratingTags = b.ratingTagList(),
+                                isDnf = !b.isFinished && b.isDnf,
+                                dnfAtEpochMs = if (!b.isFinished && b.isDnf) b.dnfAtEpochMs else null,
                                 addedAtEpochMs = b.addedAtEpochMs,
                                 updatedAtEpochMs = b.updatedAtEpochMs
                             )

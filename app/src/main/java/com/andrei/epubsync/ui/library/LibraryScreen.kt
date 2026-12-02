@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Edit
@@ -153,8 +154,10 @@ fun LibraryScreen(
     val coroutineScope = rememberCoroutineScope()
 
     var editingBookSnapshot by remember { mutableStateOf<BookEntity?>(null) }
+    var quickRateBook by remember { mutableStateOf<BookEntity?>(null) }
     var showGenreMenu by remember { mutableStateOf(false) }
     var showYearMenu by remember { mutableStateOf(false) }
+    var showRatingMenu by remember { mutableStateOf(false) }
     var isSelectionMode by remember { mutableStateOf(false) }
     var selectedBookHashes by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showBulkOrganizeSheet by remember { mutableStateOf(false) }
@@ -494,6 +497,7 @@ fun LibraryScreen(
                         ShelfFilter.READING -> state.counts.reading
                         ShelfFilter.UNREAD -> state.counts.unread
                         ShelfFilter.FINISHED -> state.counts.finished
+                        ShelfFilter.DNF -> state.counts.dnf
                     }
                     val isChipSelected = state.activeFilter == filter
                     FilterChip(
@@ -605,10 +609,46 @@ fun LibraryScreen(
                     }
                 }
 
+                if (state.hasRatedBooks || state.counts.finished > 0 || state.selectedRatingFilter != RatingFilter.ALL) {
+                    Box {
+                        val ratingChipLabel = when (state.selectedRatingFilter) {
+                            RatingFilter.ALL -> "Rating: All"
+                            else -> "Rating: ${state.selectedRatingFilter.label}"
+                        }
+                        FilterChip(
+                            selected = state.selectedRatingFilter != RatingFilter.ALL,
+                            onClick = { showRatingMenu = true },
+                            label = { Text(ratingChipLabel) },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.ArrowDropDown,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        )
+                        DropdownMenu(
+                            expanded = showRatingMenu,
+                            onDismissRequest = { showRatingMenu = false }
+                        ) {
+                            RatingFilter.entries.forEach { rf ->
+                                DropdownMenuItem(
+                                    text = { Text(rf.label) },
+                                    onClick = {
+                                        viewModel.onRatingFilterSelected(rf)
+                                        showRatingMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
                 val nextSort = when (state.activeSort) {
                     ShelfSort.RECENT -> ShelfSort.TITLE
                     ShelfSort.TITLE -> ShelfSort.AUTHOR
-                    ShelfSort.AUTHOR -> ShelfSort.RECENT
+                    ShelfSort.AUTHOR -> ShelfSort.RATING
+                    ShelfSort.RATING -> ShelfSort.RECENT
                 }
                 AssistChip(
                     onClick = { viewModel.onSortSelected(nextSort) },
@@ -636,9 +676,9 @@ fun LibraryScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (state.selectedGenre != null || state.selectedYear != null) {
+                        if (state.selectedGenre != null || state.selectedYear != null || state.selectedRatingFilter != RatingFilter.ALL) {
                             OutlinedButton(onClick = { viewModel.clearCategoryFilters() }) {
-                                Text("Clear genre & year filters")
+                                Text("Clear filters")
                             }
                         }
                         if (state.counts.all == 0 && !state.hasAllFilesAccess) {
@@ -677,6 +717,13 @@ fun LibraryScreen(
                             onCheckmarkClick = {
                                 if (item.book.isFinished) {
                                     editingBookSnapshot = item.book
+                                } else if (item.book.rating == null) {
+                                    viewModel.toggleBookFinished(item.book)
+                                    quickRateBook = item.book.copy(
+                                        isFinished = true,
+                                        isDnf = false,
+                                        finishedYear = LocalDate.now().year
+                                    )
                                 } else {
                                     viewModel.toggleBookFinished(item.book)
                                     val yearNow = LocalDate.now().year
@@ -721,15 +768,8 @@ fun LibraryScreen(
             customGenres = state.customGenres,
             existingTitleKeys = otherTitleKeys,
             onDismiss = { editingBookSnapshot = null },
-            onSave = { title, author, genres, isFinished, finishedYear ->
-                viewModel.saveBookOrganization(
-                    book = bookToEdit,
-                    title = title,
-                    author = author,
-                    genres = genres,
-                    isFinished = isFinished,
-                    finishedYear = finishedYear
-                )
+            onSave = { update ->
+                viewModel.saveBookOrganization(book = bookToEdit, update = update)
             },
             onDeleteFromLibrary = {
                 viewModel.deleteBooksFromLibrary(listOf(bookToEdit))
@@ -739,9 +779,30 @@ fun LibraryScreen(
             },
             onRemoveLocalFileOnly = {
                 viewModel.removeLocalFileOnly(bookToEdit)
+                val historyLabel = if (bookToEdit.isDnf) "DNF" else "Finished"
                 coroutineScope.launch {
-                    snackbarHostState.showSnackbar("Removed local file for “${bookToEdit.title}” (kept in Finished history)")
+                    snackbarHostState.showSnackbar("Removed local file for “${bookToEdit.title}” (kept in $historyLabel history)")
                 }
+            }
+        )
+    }
+
+    quickRateBook?.let { bookToRate ->
+        QuickRateSheet(
+            book = bookToRate,
+            headline = "How was this book?",
+            primaryActionLabel = "Save Rating",
+            skipActionLabel = "Skip",
+            onDismiss = { quickRateBook = null },
+            onSkip = { quickRateBook = null },
+            onSave = { rating, tags ->
+                viewModel.saveQuickRatingAndFinish(
+                    book = bookToRate,
+                    rating = rating,
+                    ratingTags = tags,
+                    markFinished = true
+                )
+                quickRateBook = null
             }
         )
     }
@@ -975,11 +1036,52 @@ private fun BookCard(
                     }
                 }
 
-                if (genres.isNotEmpty()) {
+                val bookRating = book.rating?.takeIf { it in 1..5 }
+                if (bookRating != null || (book.isDnf && !book.isFinished) || genres.isNotEmpty()) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        if (bookRating != null) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = RatingStarGold.copy(alpha = 0.16f),
+                                border = BorderStroke(0.9.dp, RatingStarGold.copy(alpha = 0.65f))
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Star,
+                                        contentDescription = null,
+                                        tint = RatingStarGold,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = "$bookRating",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                        if (book.isDnf && !book.isFinished) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                            ) {
+                                Text(
+                                    text = "DNF",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         genres.take(3).forEach { genre ->
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
@@ -1031,10 +1133,15 @@ private fun BookCard(
                         Text(
                             text = when {
                                 book.isFinished -> book.finishedYear?.let { "Finished ($it)" } ?: "Finished (Undated)"
+                                book.isDnf -> "DNF (${"%.1f".format(progress * 100)}%)"
                                 else -> "${"%.1f".format(progress * 100)}% read"
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary
+                            color = if (book.isDnf && !book.isFinished) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.secondary
+                            }
                         )
                         item.position?.sourceDeviceLabel?.let { src ->
                             Text(

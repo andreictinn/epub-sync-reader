@@ -122,7 +122,10 @@ class LibraryScanner(
         fun hasEngagement(hash: String): Boolean {
             val b = existingBooksByHash[hash]
             val p = positionsByHash[hash]
-            return (b?.isFinished == true) || ((p?.progression ?: 0.0) > 0.005)
+            return (b?.isFinished == true) ||
+                (b?.isDnf == true) ||
+                (b?.rating != null) ||
+                ((p?.progression ?: 0.0) > 0.005)
         }
 
         suspend fun trashLoserEdition(loserHash: String, loserFile: File, addTombstone: Boolean) {

@@ -14,6 +14,11 @@ data class BookSyncPayload(
     val finishedAtEpochMs: Long? = null,
     val finishedYear: Int? = null,
     val genres: List<String> = emptyList(),
+    val rating: Int? = null,
+    val ratedAtEpochMs: Long? = null,
+    val ratingTags: List<String> = emptyList(),
+    val isDnf: Boolean = false,
+    val dnfAtEpochMs: Long? = null,
     val addedAtEpochMs: Long,
     val updatedAtEpochMs: Long
 )
@@ -74,7 +79,7 @@ data class SyncBundlePayload(
     val deletedBookHashes: List<String> = emptyList()
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 4
+        const val CURRENT_SCHEMA_VERSION = 5
     }
 }
 

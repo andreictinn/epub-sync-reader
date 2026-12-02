@@ -58,6 +58,8 @@ interface LibraryDao {
         SET isFinished = :isFinished,
             finishedAtEpochMs = :finishedAtEpochMs,
             finishedYear = :finishedYear,
+            isDnf = CASE WHEN :isFinished = 1 THEN 0 ELSE isDnf END,
+            dnfAtEpochMs = CASE WHEN :isFinished = 1 THEN NULL ELSE dnfAtEpochMs END,
             updatedAtEpochMs = :updatedAtEpochMs,
             needsSync = 1
         WHERE bookHash = :bookHash
@@ -78,6 +80,8 @@ interface LibraryDao {
             isFinished = :isFinished,
             finishedAtEpochMs = :finishedAtEpochMs,
             finishedYear = :finishedYear,
+            isDnf = CASE WHEN :isFinished = 1 THEN 0 ELSE isDnf END,
+            dnfAtEpochMs = CASE WHEN :isFinished = 1 THEN NULL ELSE dnfAtEpochMs END,
             updatedAtEpochMs = :updatedAtEpochMs,
             needsSync = 1
         WHERE bookHash = :bookHash
@@ -101,6 +105,11 @@ interface LibraryDao {
             isFinished = :isFinished,
             finishedAtEpochMs = :finishedAtEpochMs,
             finishedYear = :finishedYear,
+            isDnf = :isDnf,
+            dnfAtEpochMs = :dnfAtEpochMs,
+            rating = :rating,
+            ratedAtEpochMs = :ratedAtEpochMs,
+            ratingTagsJson = :ratingTagsJson,
             updatedAtEpochMs = :updatedAtEpochMs,
             needsSync = 1
         WHERE bookHash = :bookHash
@@ -114,6 +123,38 @@ interface LibraryDao {
         isFinished: Boolean,
         finishedAtEpochMs: Long?,
         finishedYear: Int?,
+        isDnf: Boolean,
+        dnfAtEpochMs: Long?,
+        rating: Int?,
+        ratedAtEpochMs: Long?,
+        ratingTagsJson: String?,
+        updatedAtEpochMs: Long
+    )
+
+    @Query(
+        """
+        UPDATE books
+        SET isFinished = :isFinished,
+            finishedAtEpochMs = :finishedAtEpochMs,
+            finishedYear = :finishedYear,
+            isDnf = CASE WHEN :isFinished = 1 THEN 0 ELSE isDnf END,
+            dnfAtEpochMs = CASE WHEN :isFinished = 1 THEN NULL ELSE dnfAtEpochMs END,
+            rating = :rating,
+            ratedAtEpochMs = :ratedAtEpochMs,
+            ratingTagsJson = :ratingTagsJson,
+            updatedAtEpochMs = :updatedAtEpochMs,
+            needsSync = 1
+        WHERE bookHash = :bookHash
+        """
+    )
+    suspend fun updateBookRatingAndFinish(
+        bookHash: String,
+        isFinished: Boolean,
+        finishedAtEpochMs: Long?,
+        finishedYear: Int?,
+        rating: Int?,
+        ratedAtEpochMs: Long?,
+        ratingTagsJson: String?,
         updatedAtEpochMs: Long
     )
 

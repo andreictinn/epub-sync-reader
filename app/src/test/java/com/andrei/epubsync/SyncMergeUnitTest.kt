@@ -7,12 +7,14 @@ import com.andrei.epubsync.data.db.LibraryDao
 import com.andrei.epubsync.data.db.ReadingPositionEntity
 import com.andrei.epubsync.data.db.ReadingSessionEntity
 import com.andrei.epubsync.data.model.BookGenres
+import com.andrei.epubsync.data.model.BookRatingTags
 import com.andrei.epubsync.data.model.BookSyncPayload
 import com.andrei.epubsync.data.model.ReadingPositionPayload
 import com.andrei.epubsync.data.model.ReadingSessionPayload
 import com.andrei.epubsync.data.model.SyncBundlePayload
 import com.andrei.epubsync.data.model.SyncResult
 import com.andrei.epubsync.data.model.genreList
+import com.andrei.epubsync.data.model.ratingTagList
 import com.andrei.epubsync.sync.SyncAdapter
 import com.andrei.epubsync.sync.SyncConfigState
 import com.andrei.epubsync.sync.SyncEngine
@@ -483,6 +485,90 @@ class SyncMergeUnitTest {
         }
     }
 
+    @Test
+    fun `syncNow merges ratings, canonical rating tags, and enforces finished vs DNF exclusivity`() = runTest {
+        val dao = FakeSyncDao()
+        dao.upsertBook(
+            BookEntity(
+                bookHash = "book-rated",
+                title = "Project Hail Mary",
+                author = "Andy Weir",
+                isFinished = false,
+                isDnf = true,
+                dnfAtEpochMs = 1_500L,
+                addedAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_500L,
+                needsSync = false
+            )
+        )
+        dao.upsertBook(
+            BookEntity(
+                bookHash = "book-dnf",
+                title = "Dense Treatise",
+                author = "A. Author",
+                isFinished = false,
+                isDnf = true,
+                dnfAtEpochMs = 4_000L,
+                rating = 2,
+                ratedAtEpochMs = 4_000L,
+                ratingTagsJson = BookRatingTags.encodeTags(listOf("Slow pace", "Not my vibe")),
+                addedAtEpochMs = 1_000L,
+                updatedAtEpochMs = 4_000L,
+                needsSync = true
+            )
+        )
+
+        val remote = SyncBundlePayload(
+            schemaVersion = SyncBundlePayload.CURRENT_SCHEMA_VERSION,
+            exportedAtEpochMs = 5_000L,
+            exportedByDeviceId = "fire-max-11",
+            exportedByDeviceLabel = "Amazon Fire Max 11",
+            books = listOf(
+                BookSyncPayload(
+                    bookHash = "book-rated",
+                    title = "Project Hail Mary",
+                    author = "Andy Weir",
+                    isFinished = true,
+                    finishedAtEpochMs = 5_000L,
+                    finishedYear = 2026,
+                    // Even if remote payload erroneously sets both, merge enforces mutual exclusivity
+                    isDnf = true,
+                    dnfAtEpochMs = 1_500L,
+                    rating = 5,
+                    ratedAtEpochMs = 5_000L,
+                    ratingTags = listOf("Page-turner", "Compelling characters", "invalid-freeform-tag"),
+                    addedAtEpochMs = 1_000L,
+                    updatedAtEpochMs = 5_000L
+                )
+            )
+        )
+
+        val adapter = InMemoryGistAdapter(initial = remote)
+        val engine = SyncEngine(
+            libraryDao = dao,
+            adapter = adapter,
+            prefsStore = FakeSyncStateStore(),
+            localDeviceId = "pixel-11-pro",
+            localDeviceLabel = "Google Pixel 11 Pro"
+        )
+
+        val res = engine.syncNow()
+        assertTrue(res is SyncResult.Success)
+
+        val mergedRated = dao.getBookByHash("book-rated")!!
+        assertTrue(mergedRated.isFinished)
+        assertFalse(mergedRated.isDnf)
+        assertNull(mergedRated.dnfAtEpochMs)
+        assertEquals(5, mergedRated.rating)
+        assertEquals(listOf("Page-turner", "Compelling characters"), mergedRated.ratingTagList())
+
+        val pushedDnf = adapter.stored!!.books.first { it.bookHash == "book-dnf" }
+        assertFalse(pushedDnf.isFinished)
+        assertTrue(pushedDnf.isDnf)
+        assertEquals(2, pushedDnf.rating)
+        assertEquals(listOf("Slow pace", "Not my vibe"), pushedDnf.ratingTags)
+    }
+
     private class FakeSyncDao : LibraryDao {
         private val books = LinkedHashMap<String, BookEntity>()
         private val positions = LinkedHashMap<String, ReadingPositionEntity>()
@@ -534,6 +620,11 @@ class SyncMergeUnitTest {
             isFinished: Boolean,
             finishedAtEpochMs: Long?,
             finishedYear: Int?,
+            isDnf: Boolean,
+            dnfAtEpochMs: Long?,
+            rating: Int?,
+            ratedAtEpochMs: Long?,
+            ratingTagsJson: String?,
             updatedAtEpochMs: Long
         ) {
             books[bookHash]?.let {
@@ -544,6 +635,36 @@ class SyncMergeUnitTest {
                     isFinished = isFinished,
                     finishedAtEpochMs = finishedAtEpochMs,
                     finishedYear = finishedYear,
+                    isDnf = isDnf,
+                    dnfAtEpochMs = dnfAtEpochMs,
+                    rating = rating,
+                    ratedAtEpochMs = ratedAtEpochMs,
+                    ratingTagsJson = ratingTagsJson,
+                    updatedAtEpochMs = updatedAtEpochMs,
+                    needsSync = true
+                )
+            }
+        }
+        override suspend fun updateBookRatingAndFinish(
+            bookHash: String,
+            isFinished: Boolean,
+            finishedAtEpochMs: Long?,
+            finishedYear: Int?,
+            rating: Int?,
+            ratedAtEpochMs: Long?,
+            ratingTagsJson: String?,
+            updatedAtEpochMs: Long
+        ) {
+            books[bookHash]?.let {
+                books[bookHash] = it.copy(
+                    isFinished = isFinished,
+                    finishedAtEpochMs = finishedAtEpochMs,
+                    finishedYear = finishedYear,
+                    isDnf = if (isFinished) false else it.isDnf,
+                    dnfAtEpochMs = if (isFinished) null else it.dnfAtEpochMs,
+                    rating = rating,
+                    ratedAtEpochMs = ratedAtEpochMs,
+                    ratingTagsJson = ratingTagsJson,
                     updatedAtEpochMs = updatedAtEpochMs,
                     needsSync = true
                 )

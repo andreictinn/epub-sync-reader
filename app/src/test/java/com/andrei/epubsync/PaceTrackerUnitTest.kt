@@ -85,6 +85,21 @@ class PaceTrackerUnitTest {
             isFinished: Boolean,
             finishedAtEpochMs: Long?,
             finishedYear: Int?,
+            isDnf: Boolean,
+            dnfAtEpochMs: Long?,
+            rating: Int?,
+            ratedAtEpochMs: Long?,
+            ratingTagsJson: String?,
+            updatedAtEpochMs: Long
+        ) {}
+        override suspend fun updateBookRatingAndFinish(
+            bookHash: String,
+            isFinished: Boolean,
+            finishedAtEpochMs: Long?,
+            finishedYear: Int?,
+            rating: Int?,
+            ratedAtEpochMs: Long?,
+            ratingTagsJson: String?,
             updatedAtEpochMs: Long
         ) {}
         override suspend fun clearLocalFile(bookHash: String) {}

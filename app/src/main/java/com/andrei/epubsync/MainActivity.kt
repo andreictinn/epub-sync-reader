@@ -224,8 +224,8 @@ private fun EpubSyncApp(container: AppContainer) {
                 onSetPinnedTitle = { title ->
                     container.gamificationPrefsStore.setPinnedTitle(title)
                 },
-                onSaveBookOrganization = { book, title, author, genres, isFinished, finishedYear ->
-                    libraryVm.saveBookOrganization(book, title, author, genres, isFinished, finishedYear)
+                onSaveBookOrganization = { book, update ->
+                    libraryVm.saveBookOrganization(book, update)
                 },
                 onEnsureSuggestedGenres = { book ->
                     libraryVm.ensureSuggestedGenresLoaded(book)

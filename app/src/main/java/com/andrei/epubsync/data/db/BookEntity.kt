@@ -28,6 +28,11 @@ data class BookEntity(
     val finishedYear: Int? = null,
     val genresJson: String? = null,
     val suggestedGenresJson: String? = null,
+    val rating: Int? = null,
+    val ratedAtEpochMs: Long? = null,
+    val ratingTagsJson: String? = null,
+    val isDnf: Boolean = false,
+    val dnfAtEpochMs: Long? = null,
     val addedAtEpochMs: Long,
     val updatedAtEpochMs: Long = addedAtEpochMs,
     val needsSync: Boolean = true

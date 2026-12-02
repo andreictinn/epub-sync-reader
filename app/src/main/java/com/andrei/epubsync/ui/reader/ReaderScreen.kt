@@ -86,7 +86,9 @@ import com.andrei.epubsync.data.db.AnnotationEntity
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.LibraryDao
 import com.andrei.epubsync.data.db.ReadingSessionEntity
+import com.andrei.epubsync.data.model.BookRatingTags
 import com.andrei.epubsync.diagnostics.DiagnosticsLogger
+import com.andrei.epubsync.ui.library.QuickRateSheet
 import com.andrei.epubsync.reader.BookPageIndex
 import com.andrei.epubsync.reader.ReaderFontChoice
 import com.andrei.epubsync.reader.ReaderPositionRepository
@@ -203,6 +205,8 @@ fun ReaderScreen(
     var showChrome by remember { mutableStateOf(false) }
     var showTocSheet by remember { mutableStateOf(false) }
     var showAnnotationsSheet by remember { mutableStateOf(false) }
+    var showEndOfBookRateSheet by remember(book.bookHash) { mutableStateOf(false) }
+    var hasPromptedEndOfBook by remember(book.bookHash) { mutableStateOf(false) }
     var statusToast by remember { mutableStateOf<String?>(null) }
 
     var publication by remember { mutableStateOf<Publication?>(null) }
@@ -226,7 +230,8 @@ fun ReaderScreen(
     val shouldHideSystemBars = prefsState.distractionFreeMode &&
         !showChrome &&
         !showTocSheet &&
-        !showAnnotationsSheet
+        !showAnnotationsSheet &&
+        !showEndOfBookRateSheet
     val latestShouldHideSystemBars by rememberUpdatedState(shouldHideSystemBars)
 
     LaunchedEffect(statusToast) {
@@ -573,6 +578,28 @@ fun ReaderScreen(
             runCatching { nav.clearSelection() }
             statusToast = "Saved highlight (${quote.take(28)}...)"
             onRequestBackgroundSync()
+        }
+    }
+
+    LaunchedEffect(
+        publication,
+        currentPage,
+        pageIndex.totalPages,
+        progression,
+        isScrubbingSlider,
+        book.isFinished,
+        book.rating
+    ) {
+        if (publication == null || isScrubbingSlider || hasPromptedEndOfBook) return@LaunchedEffect
+        if (book.isFinished || book.rating != null) return@LaunchedEffect
+        val reachedLastPage = if (pageIndex.isAvailable) {
+            pageIndex.totalPages > 1 && currentPage != null && currentPage >= pageIndex.totalPages
+        } else {
+            progression >= 0.995
+        }
+        if (reachedLastPage) {
+            hasPromptedEndOfBook = true
+            showEndOfBookRateSheet = true
         }
     }
 
@@ -1208,6 +1235,43 @@ fun ReaderScreen(
                     }
                 }
             }
+        }
+
+        if (showEndOfBookRateSheet) {
+            QuickRateSheet(
+                book = book,
+                headline = "You reached the end!",
+                primaryActionLabel = "Finish & Save",
+                skipActionLabel = "Not Yet",
+                onDismiss = { showEndOfBookRateSheet = false },
+                onSkip = { showEndOfBookRateSheet = false },
+                onSave = { selectedRating, selectedTags ->
+                    showEndOfBookRateSheet = false
+                    scope.launch {
+                        val nowMs = System.currentTimeMillis()
+                        val yearNow = java.time.Instant.ofEpochMilli(nowMs)
+                            .atZone(java.time.ZoneId.systemDefault())
+                            .year
+                        val normalizedRating = BookRatingTags.normalizeRating(selectedRating)
+                        libraryDao.updateBookRatingAndFinish(
+                            bookHash = book.bookHash,
+                            isFinished = true,
+                            finishedAtEpochMs = book.finishedAtEpochMs ?: nowMs,
+                            finishedYear = book.finishedYear ?: yearNow,
+                            rating = normalizedRating,
+                            ratedAtEpochMs = if (normalizedRating != null) nowMs else null,
+                            ratingTagsJson = BookRatingTags.encodeTags(selectedTags),
+                            updatedAtEpochMs = nowMs
+                        )
+                        statusToast = if (normalizedRating != null) {
+                            "Marked finished • Rated $normalizedRating★"
+                        } else {
+                            "Marked finished ($yearNow)"
+                        }
+                        onRequestBackgroundSync()
+                    }
+                }
+            )
         }
     }
 }

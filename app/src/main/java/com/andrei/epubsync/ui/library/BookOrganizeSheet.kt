@@ -50,10 +50,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.model.BookGenres
+import com.andrei.epubsync.data.model.BookRatingTags
 import com.andrei.epubsync.data.model.genreList
+import com.andrei.epubsync.data.model.ratingTagList
 import com.andrei.epubsync.data.model.suggestedGenreList
 import com.andrei.epubsync.data.scanner.MetadataNormalizer
 import java.time.LocalDate
+
+data class BookOrganizationSave(
+    val title: String,
+    val author: String?,
+    val genres: List<String>,
+    val isFinished: Boolean,
+    val finishedYear: Int?,
+    val isDnf: Boolean,
+    val rating: Int?,
+    val ratingTags: List<String>
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -62,7 +75,7 @@ fun BookOrganizeSheet(
     customGenres: List<String>,
     existingTitleKeys: Set<String> = emptySet(),
     onDismiss: () -> Unit,
-    onSave: (title: String, author: String?, genres: List<String>, isFinished: Boolean, finishedYear: Int?) -> Unit,
+    onSave: (BookOrganizationSave) -> Unit,
     onDeleteFromLibrary: (() -> Unit)? = null,
     onRemoveLocalFileOnly: (() -> Unit)? = null
 ) {
@@ -74,6 +87,9 @@ fun BookOrganizeSheet(
     var selectedGenres by remember(book.bookHash) { mutableStateOf(book.genreList()) }
     var isFinished by remember(book.bookHash) { mutableStateOf(book.isFinished) }
     var finishedYear by remember(book.bookHash) { mutableStateOf(book.finishedYear) }
+    var isDnf by remember(book.bookHash) { mutableStateOf(!book.isFinished && book.isDnf) }
+    var rating by remember(book.bookHash) { mutableStateOf(BookRatingTags.normalizeRating(book.rating)) }
+    var selectedRatingTags by remember(book.bookHash) { mutableStateOf(book.ratingTagList()) }
     var showDeleteDialog by remember(book.bookHash) { mutableStateOf(false) }
 
     val draftTitleKey = remember(titleDraft, authorDraft) {
@@ -126,6 +142,15 @@ fun BookOrganizeSheet(
         customGenreText = ""
     }
 
+    fun toggleRatingTag(tag: String) {
+        val exists = selectedRatingTags.any { it.equals(tag, ignoreCase = true) }
+        selectedRatingTags = if (exists) {
+            selectedRatingTags.filterNot { it.equals(tag, ignoreCase = true) }
+        } else {
+            BookRatingTags.sanitizeTags(selectedRatingTags + tag)
+        }
+    }
+
     fun applyCustomYear() {
         val parsed = customYearText.trim().toIntOrNull()
         if (parsed == null || parsed !in 1950..(currentYear + 1)) {
@@ -134,6 +159,7 @@ fun BookOrganizeSheet(
         }
         finishedYear = parsed
         isFinished = true
+        isDnf = false
         customYearError = null
         customYearText = ""
         showCustomYearInput = false
@@ -187,7 +213,7 @@ fun BookOrganizeSheet(
 
             HorizontalDivider()
 
-            // Section 1: Year Read
+            // Section 1: Rating & Impressions
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -195,18 +221,14 @@ fun BookOrganizeSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Year Read",
+                        text = "Rating",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = when {
-                            isFinished && finishedYear != null -> "Finished ($finishedYear)"
-                            isFinished -> "Finished (Undated)"
-                            else -> "Not finished"
-                        },
+                        text = rating?.let { "$it / 5" } ?: "Unrated",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (isFinished) {
+                        color = if (rating != null) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
@@ -214,8 +236,56 @@ fun BookOrganizeSheet(
                     )
                 }
 
+                StarRatingRow(
+                    rating = rating,
+                    onRatingChange = { rating = it },
+                    starSize = 32.dp
+                )
+
                 Text(
-                    text = "Tap a year to assign or move this book. Assigning a year marks the book finished.",
+                    text = "Why? (optional)",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                RatingTagPicker(
+                    selectedTags = selectedRatingTags,
+                    onToggleTag = ::toggleRatingTag
+                )
+            }
+
+            HorizontalDivider()
+
+            // Section 2: Status & Year Read
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Status & Year Read",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = when {
+                            isFinished && finishedYear != null -> "Finished ($finishedYear)"
+                            isFinished -> "Finished (Undated)"
+                            isDnf -> "Did Not Finish (DNF)"
+                            else -> "Not finished"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = when {
+                            isFinished -> MaterialTheme.colorScheme.primary
+                            isDnf -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+
+                Text(
+                    text = "Tap a year to mark finished, or mark as DNF if you stopped reading.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -231,6 +301,7 @@ fun BookOrganizeSheet(
                             onClick = {
                                 finishedYear = year
                                 isFinished = true
+                                isDnf = false
                                 customYearError = null
                             },
                             label = { Text(year.toString()) },
@@ -310,10 +381,28 @@ fun BookOrganizeSheet(
                         TextButton(
                             onClick = {
                                 isFinished = true
+                                isDnf = false
                                 finishedYear = null
                             }
                         ) {
                             Text("Mark Finished (Undated)")
+                        }
+                    }
+                    if (isDnf) {
+                        TextButton(
+                            onClick = { isDnf = false }
+                        ) {
+                            Text("Clear DNF")
+                        }
+                    } else {
+                        TextButton(
+                            onClick = {
+                                isDnf = true
+                                isFinished = false
+                                finishedYear = null
+                            }
+                        ) {
+                            Text("Mark as DNF")
                         }
                     }
                 }
@@ -447,11 +536,16 @@ fun BookOrganizeSheet(
                 Button(
                     onClick = {
                         onSave(
-                            titleDraft.trim().ifBlank { book.title },
-                            authorDraft.trim().takeIf { it.isNotBlank() },
-                            selectedGenres,
-                            isFinished,
-                            finishedYear
+                            BookOrganizationSave(
+                                title = titleDraft.trim().ifBlank { book.title },
+                                author = authorDraft.trim().takeIf { it.isNotBlank() },
+                                genres = selectedGenres,
+                                isFinished = isFinished,
+                                finishedYear = finishedYear,
+                                isDnf = !isFinished && isDnf,
+                                rating = BookRatingTags.normalizeRating(rating),
+                                ratingTags = BookRatingTags.sanitizeTags(selectedRatingTags)
+                            )
                         )
                         onDismiss()
                     },
@@ -485,7 +579,7 @@ fun BookOrganizeSheet(
 
     if (showDeleteDialog && onDeleteFromLibrary != null) {
         val hasLocalFile = !book.localUri.isNullOrBlank()
-        val offerKeepHistory = book.isFinished && hasLocalFile && onRemoveLocalFileOnly != null
+        val offerKeepHistory = (book.isFinished || book.isDnf) && hasLocalFile && onRemoveLocalFileOnly != null
         AlertDialog(
             onDismissRequest = { showDeleteDialog = false },
             title = { Text("Delete “${book.title}”?") },
@@ -502,6 +596,13 @@ fun BookOrganizeSheet(
                         Text(
                             text = "Note: This book is marked Finished. Deleting it completely will lower your Finished Books count." +
                                 if (offerKeepHistory) " You can remove the local file only to free up storage while keeping it in your Finished history." else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (book.isDnf) {
+                        Text(
+                            text = "Note: This book is marked DNF." +
+                                if (offerKeepHistory) " You can remove the local file only to free up storage while keeping your DNF status and rating history for future recommendations." else "",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

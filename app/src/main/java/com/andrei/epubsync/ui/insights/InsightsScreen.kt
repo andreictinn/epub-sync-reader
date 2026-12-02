@@ -78,7 +78,9 @@ import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.ReadingSessionEntity
 import com.andrei.epubsync.data.model.BookGenres
 import com.andrei.epubsync.data.model.genreList
+import com.andrei.epubsync.data.model.ratingTagList
 import com.andrei.epubsync.reader.ReaderTheme
+import com.andrei.epubsync.ui.library.BookOrganizationSave
 import com.andrei.epubsync.ui.library.BookOrganizeSheet
 import com.andrei.epubsync.ui.theme.MetallicGoldBorderBrush
 import com.andrei.epubsync.ui.theme.MetallicGoldBrush
@@ -113,7 +115,7 @@ fun InsightsScreen(
     gamificationPrefs: GamificationPrefsState,
     onToggleGamification: (Boolean) -> Unit,
     onSetPinnedTitle: (String?) -> Unit,
-    onSaveBookOrganization: (book: BookEntity, title: String, author: String?, genres: List<String>, isFinished: Boolean, finishedYear: Int?) -> Unit,
+    onSaveBookOrganization: (book: BookEntity, update: BookOrganizationSave) -> Unit,
     onEnsureSuggestedGenres: (BookEntity) -> Unit,
     onBack: () -> Unit
 ) {
@@ -555,8 +557,8 @@ fun InsightsScreen(
             book = bookToEdit,
             customGenres = customGenres,
             onDismiss = { editingBookSnapshot = null },
-            onSave = { title, author, genres, isFinished, finishedYear ->
-                onSaveBookOrganization(bookToEdit, title, author, genres, isFinished, finishedYear)
+            onSave = { update ->
+                onSaveBookOrganization(bookToEdit, update)
             }
         )
     }
@@ -567,7 +569,19 @@ fun InsightsScreen(
             books = books,
             onDismiss = { addToYearTarget = null },
             onAssignBookToYear = { book, targetYear ->
-                onSaveBookOrganization(book, book.title, book.author, book.genreList(), true, targetYear)
+                onSaveBookOrganization(
+                    book,
+                    BookOrganizationSave(
+                        title = book.title,
+                        author = book.author,
+                        genres = book.genreList(),
+                        isFinished = true,
+                        finishedYear = targetYear,
+                        isDnf = false,
+                        rating = book.rating,
+                        ratingTags = book.ratingTagList()
+                    )
+                )
                 addToYearTarget = null
             }
         )

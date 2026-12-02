@@ -40,7 +40,7 @@ flowchart LR
         R1 --> FS1
     end
 
-    GIST[("Private GitHub Gist\nschemaVersion v4 JSON\nPull → Merge → Push")]
+    GIST[("Private GitHub Gist\nschemaVersion v5 JSON\nPull → Merge → Push")]
 
     subgraph DeviceB["Amazon Fire Max 11"]
         UI2["Jetpack Compose UI\nLibrary · Reader · Insights"]
@@ -57,7 +57,7 @@ flowchart LR
 - **Content-Addressed Books (`bookHash`):** Books are keyed by the SHA-256 hash of the `.epub` file, never by file path. Moving files to microSD or freeing storage on finished books preserves reading history and stats.
 - **Pull → Merge → Push Sync:** Append-only UUID reading sessions (`sessionId`), last-write-wins book metadata & annotations (`updatedAtEpochMs`), unioned `deletedBookHashes` tombstones, and a `schemaVersion` guard so stale clients never overwrite newer schemas.
 - **Secrets Separation:** Gist ID and GitHub token live strictly in Android private `SharedPreferences`—never committed to Git or baked into `BuildConfig`.
-- **Explicit Room Migrations:** Versioned schema migrations (`MIGRATION_1_2`, `MIGRATION_2_3`) with KSP schema exports ensure installed devices upgrade in place without losing reading history.
+- **Explicit Room Migrations:** Versioned schema migrations (`MIGRATION_1_2`, `MIGRATION_2_3`, `MIGRATION_3_4`) with KSP schema exports ensure installed devices upgrade in place without losing reading history.
 
 ---
 
@@ -75,7 +75,8 @@ flowchart LR
 - **In-app Rename & Safe Delete:**
   - Rename **Title** and **Author** directly in the Organize sheet (synced across devices; never modifies the `.epub` file or its SHA-256 hash; warns on duplicate title/author collisions).
   - Single & bulk delete moves local `.epub` files to `/Books/.trash`, tombstones `bookHash` across devices, cleans up cover/fingerprint caches, and preserves all reading session history.
-  - **Finished-book protection:** Deleting a finished book offers **"Remove File Only (Keep History)"** to free storage without reducing Finished Books / Yearly Read / Genre stats.
+  - **Finished & DNF protection:** Deleting a finished or DNF book offers **"Remove File Only (Keep History)"** to free storage without losing Finished Books / Yearly Read / Genre stats or DNF/rating signals.
+- **Book Ratings, DNF & "Why" Tags:** 1–5 star ratings, first-class **DNF ("Did Not Finish")** status, 12 curated positive/friction "Why" categories, last-page reader completion prompt, and Library rating/DNF filters, sort, and card badges.
 - **Genres, Year Read & Bulk Organize:** Custom and starter genres, yearly reading log, search/filter/sort, and multi-select bulk editing.
 
 ### Insights & Gamification
