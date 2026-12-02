@@ -64,6 +64,7 @@ fun DiagnosticsScreen(
     var gistIdDraft by remember(syncConfig.gistId) { mutableStateOf(syncConfig.gistId) }
     var tokenDraft by remember(syncConfig.githubToken) { mutableStateOf(syncConfig.githubToken) }
     var bannerText by remember { mutableStateOf<String?>(null) }
+    var tombstoneCount by remember { mutableStateOf(syncPrefsStore.getTombstoneBookHashes().size) }
 
     val clipboardJson = remember { Json { ignoreUnknownKeys = true } }
 
@@ -188,6 +189,19 @@ fun DiagnosticsScreen(
                             text = "Local DB: $bookCount books indexed, $sessionCount reading sessions logged",
                             style = MaterialTheme.typography.bodySmall
                         )
+                        if (tombstoneCount > 0) {
+                            Spacer(Modifier.height(4.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    syncPrefsStore.clearTombstoneBookHashes()
+                                    tombstoneCount = 0
+                                    DiagnosticsLogger.log("INFO", "Diagnostics", "Cleared deleted-book tombstones")
+                                    bannerText = "Cleared deleted-book history (previously deleted EPUBs can be re-imported)"
+                                }
+                            ) {
+                                Text("Reset Deleted-Book History ($tombstoneCount)")
+                            }
+                        }
                     }
                 }
             }

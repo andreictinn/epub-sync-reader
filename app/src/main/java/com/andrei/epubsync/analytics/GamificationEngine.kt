@@ -18,7 +18,7 @@ enum class AchievementPillar(val label: String) {
     CONSISTENCY("Habit"),
     BREADTH("Discovery"),
     REFLECTION("Reflection"),
-    SIGNATURE("EPUB Sync"),
+    SIGNATURE("Vellum"),
     COMBO("Combos")
 }
 

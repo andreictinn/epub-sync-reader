@@ -92,6 +92,34 @@ interface LibraryDao {
         updatedAtEpochMs: Long
     )
 
+    @Query(
+        """
+        UPDATE books
+        SET title = :title,
+            author = :author,
+            genresJson = :genresJson,
+            isFinished = :isFinished,
+            finishedAtEpochMs = :finishedAtEpochMs,
+            finishedYear = :finishedYear,
+            updatedAtEpochMs = :updatedAtEpochMs,
+            needsSync = 1
+        WHERE bookHash = :bookHash
+        """
+    )
+    suspend fun updateBookDetailsAndOrganization(
+        bookHash: String,
+        title: String,
+        author: String?,
+        genresJson: String?,
+        isFinished: Boolean,
+        finishedAtEpochMs: Long?,
+        finishedYear: Int?,
+        updatedAtEpochMs: Long
+    )
+
+    @Query("UPDATE books SET localUri = NULL WHERE bookHash = :bookHash")
+    suspend fun clearLocalFile(bookHash: String)
+
     @Query("UPDATE books SET suggestedGenresJson = :suggestedGenresJson WHERE bookHash = :bookHash")
     suspend fun updateSuggestedGenres(bookHash: String, suggestedGenresJson: String?)
 
@@ -161,6 +189,9 @@ interface LibraryDao {
     @Query("UPDATE reader_annotations SET isDeleted = 1, updatedAtEpochMs = :updatedAtEpochMs, needsSync = 1 WHERE annotationId = :annotationId")
     suspend fun softDeleteAnnotation(annotationId: String, updatedAtEpochMs: Long)
 
+    @Query("UPDATE reader_annotations SET isDeleted = 1, updatedAtEpochMs = :updatedAtEpochMs, needsSync = 1 WHERE bookHash IN (:bookHashes) AND isDeleted = 0")
+    suspend fun softDeleteAnnotationsForBooks(bookHashes: List<String>, updatedAtEpochMs: Long)
+
     @Query("UPDATE reader_annotations SET needsSync = 0 WHERE annotationId IN (:annotationIds)")
     suspend fun markAnnotationsSynced(annotationIds: List<String>)
 
@@ -169,4 +200,7 @@ interface LibraryDao {
 
     @Upsert
     suspend fun upsertCachedFingerprint(entry: FileFingerprintCacheEntity)
+
+    @Query("DELETE FROM file_fingerprint_cache WHERE bookHash IN (:bookHashes)")
+    suspend fun deleteCachedFingerprintsByHashes(bookHashes: List<String>)
 }

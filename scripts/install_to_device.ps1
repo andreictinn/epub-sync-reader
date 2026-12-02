@@ -17,5 +17,5 @@ Write-Host "Checking connected USB devices..." -ForegroundColor Cyan
 Write-Host "`nInstalling APK onto connected device..." -ForegroundColor Cyan
 & $adb install -r $apk
 
-Write-Host "`nLaunching EPUB Sync Reader..." -ForegroundColor Green
+Write-Host "`nLaunching Vellum..." -ForegroundColor Green
 & $adb shell am start -n com.andrei.epubsync/.MainActivity

@@ -87,12 +87,16 @@ import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.LibraryDao
 import com.andrei.epubsync.data.db.ReadingSessionEntity
 import com.andrei.epubsync.diagnostics.DiagnosticsLogger
+import com.andrei.epubsync.reader.BookPageIndex
 import com.andrei.epubsync.reader.ReaderFontChoice
 import com.andrei.epubsync.reader.ReaderPositionRepository
 import com.andrei.epubsync.reader.ReaderPrefsState
 import com.andrei.epubsync.reader.ReaderPrefsStore
 import com.andrei.epubsync.reader.ReaderTheme
 import com.andrei.epubsync.reader.ReadingLayoutMode
+import com.andrei.epubsync.reader.formatChapterPagesRemaining
+import com.andrei.epubsync.reader.formatFooterStats
+import com.andrei.epubsync.reader.formatVerboseMinutesRemaining
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -114,7 +118,7 @@ import org.readium.r2.shared.publication.Link
 import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.publication.Publication
 import org.readium.r2.shared.publication.services.locateProgression
-import org.readium.r2.shared.publication.services.positions
+import org.readium.r2.shared.publication.services.positionsByReadingOrder
 import org.readium.r2.shared.util.asset.AssetRetriever
 import org.readium.r2.shared.util.getOrElse
 import org.readium.r2.shared.util.http.DefaultHttpClient
@@ -136,15 +140,6 @@ private fun flattenToc(links: List<Link>, depth: Int = 0): List<FlatTocEntry> =
         val title = link.title?.trim()?.takeIf { it.isNotBlank() } ?: cleanHref
         listOf(FlatTocEntry(link = link, title = title, depth = depth, cleanHref = cleanHref)) +
             flattenToc(link.children, depth + 1)
-    }
-
-private fun formatMinutesRemaining(mins: Int): String =
-    if (mins >= 60) {
-        val h = mins / 60
-        val m = mins % 60
-        if (m == 0) "~${h}h left" else "~${h}h ${m}m left"
-    } else {
-        "~${mins}m left"
     }
 
 @OptIn(ExperimentalReadiumApi::class)
@@ -212,11 +207,13 @@ fun ReaderScreen(
 
     var publication by remember { mutableStateOf<Publication?>(null) }
     var tocEntries by remember { mutableStateOf<List<FlatTocEntry>>(emptyList()) }
+    var pageIndex by remember { mutableStateOf(BookPageIndex.EMPTY) }
     var bookSessions by remember { mutableStateOf<List<ReadingSessionEntity>>(emptyList()) }
     var bookTotalWords by remember(book.estimatedTotalWords) { mutableStateOf(book.estimatedTotalWords) }
     var initialLocator by remember { mutableStateOf<Locator?>(null) }
     var currentLocator by remember { mutableStateOf<Locator?>(null) }
     var progression by remember { mutableDoubleStateOf(0.0) }
+    var isScrubbingSlider by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var navigatorRef by remember { mutableStateOf<EpubNavigatorFragment?>(null) }
 
@@ -383,11 +380,17 @@ fun ReaderScreen(
                 return@LaunchedEffect
             }
 
-            // Estimate book word count from Readium's 1,024-byte text blocks (~180 words per position)
-            val resolvedWords = bookTotalWords ?: runCatching {
-                val posCount = pub.positions().size
-                if (posCount > 0) (posCount * 180).coerceAtLeast(500) else null
-            }.getOrNull()
+            // Build deterministic page index from Readium's 1,024-byte text blocks (~180 words per position)
+            val builtPageIndex = runCatching {
+                BookPageIndex.fromPositionsByReadingOrder(pub.positionsByReadingOrder())
+            }.getOrDefault(BookPageIndex.EMPTY)
+            pageIndex = builtPageIndex
+
+            val resolvedWords = bookTotalWords ?: if (builtPageIndex.totalPages > 0) {
+                (builtPageIndex.totalPages * 180).coerceAtLeast(500)
+            } else {
+                null
+            }
 
             if (resolvedWords != null && book.estimatedTotalWords == null) {
                 bookTotalWords = resolvedWords
@@ -498,6 +501,16 @@ fun ReaderScreen(
             bookEstimatedTotalWords = bookTotalWords
         )
     }
+    val currentPage = remember(pageIndex, currentLocator, progression, isScrubbingSlider) {
+        pageIndex.resolveCurrentPage(
+            locator = currentLocator,
+            progression = progression,
+            isScrubbing = isScrubbingSlider
+        )
+    }
+    val pagesLeftInChapter = remember(pageIndex, activeHrefClean, currentPage, isScrubbingSlider) {
+        if (isScrubbingSlider) null else pageIndex.pagesRemainingInResource(activeHrefClean, currentPage)
+    }
 
     fun toggleBookmarkAtCurrentSpot() {
         val loc = currentLocator ?: return
@@ -522,7 +535,9 @@ fun ReaderScreen(
                         needsSync = true
                     )
                 )
-                statusToast = "Saved bookmark at ${"%.1f".format(progression * 100)}%"
+                val pageLabel = currentPage?.let { "p. $it (" } ?: ""
+                val pageClose = if (currentPage != null) ")" else ""
+                statusToast = "Saved bookmark at $pageLabel${"%.1f".format(progression * 100)}%$pageClose"
             }
             onRequestBackgroundSync()
         }
@@ -687,18 +702,23 @@ fun ReaderScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        val rightLabel = buildString {
-                            append("${"%.1f".format(progression * 100)}%")
-                            paceEstimate.estimatedMinutesRemaining?.let { mins ->
-                                append("  •  ")
-                                append(formatMinutesRemaining(mins))
-                            }
-                        }
+                        val rightLabel = formatFooterStats(
+                            mode = prefsState.footerMode,
+                            currentPage = currentPage,
+                            totalPages = pageIndex.totalPages,
+                            progression = progression,
+                            estimatedMinutesRemaining = paceEstimate.estimatedMinutesRemaining
+                        )
                         Text(
                             text = rightLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = prefsState.theme.contentColor.copy(alpha = 0.55f),
-                            modifier = Modifier.padding(start = 12.dp)
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clickable {
+                                    applyPrefs(prefsState.copy(footerMode = prefsState.footerMode.next()))
+                                }
+                                .padding(start = 12.dp)
                         )
                     }
                 }
@@ -802,24 +822,31 @@ fun ReaderScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Text(
-                                text = "Progress: ${"%.1f".format(progression * 100)}%",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = prefsState.theme.chromeFgColor
-                            )
-                            val paceLine = buildString {
-                                paceEstimate.estimatedMinutesRemaining?.let { append(formatMinutesRemaining(it)) }
-                                paceEstimate.estimatedWordsPerMinute?.let { wpm ->
-                                    if (isNotEmpty()) append(" • ")
-                                    append("$wpm WPM")
-                                }
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            val progressHeader = if (currentPage != null && pageIndex.isAvailable) {
+                                "Page $currentPage of ${pageIndex.totalPages}  •  ${"%.1f".format(progression * 100)}%"
+                            } else {
+                                "Progress: ${"%.1f".format(progression * 100)}%"
                             }
+                            Text(
+                                text = progressHeader,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = prefsState.theme.chromeFgColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val paceLine = buildList {
+                                paceEstimate.estimatedMinutesRemaining?.let { add(formatVerboseMinutesRemaining(it)) }
+                                pagesLeftInChapter?.let { add(formatChapterPagesRemaining(it)) }
+                                paceEstimate.estimatedWordsPerMinute?.let { add("$it WPM") }
+                            }.joinToString(" • ")
                             if (paceLine.isNotEmpty()) {
                                 Text(
                                     text = paceLine,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = prefsState.theme.chromeFgColor.copy(alpha = 0.72f)
+                                    color = prefsState.theme.chromeFgColor.copy(alpha = 0.72f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -853,8 +880,12 @@ fun ReaderScreen(
 
                     Slider(
                         value = progression.toFloat().coerceIn(0f, 1f),
-                        onValueChange = { progression = it.toDouble() },
+                        onValueChange = {
+                            isScrubbingSlider = true
+                            progression = it.toDouble()
+                        },
                         onValueChangeFinished = {
+                            isScrubbingSlider = false
                             val pub = publication ?: return@Slider
                             val desiredProg = progression
                             scope.launch {
@@ -1050,9 +1081,19 @@ fun ReaderScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
+                                    val annPage = remember(ann.locatorJson, ann.progression, pageIndex) {
+                                        runCatching {
+                                            Locator.fromJSON(JSONObject(ann.locatorJson))?.locations?.position
+                                        }.getOrNull() ?: pageIndex.estimatePageFromProgression(ann.progression)
+                                    }
+                                    val annHeader = buildList {
+                                        add(if (ann.kind == AnnotationEntity.KIND_HIGHLIGHT) "Highlight" else "Bookmark")
+                                        annPage?.let { add("p. $it") }
+                                        add("${"%.1f".format(ann.progression * 100)}%")
+                                        ann.chapterTitle?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                    }.joinToString(" • ")
                                     Text(
-                                        text = "${if (ann.kind == AnnotationEntity.KIND_HIGHLIGHT) "Highlight" else "Bookmark"} • ${"%.1f".format(ann.progression * 100)}%" +
-                                            (ann.chapterTitle?.let { " • $it" } ?: ""),
+                                        text = annHeader,
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = ComposeFontWeight.SemiBold,
                                         color = prefsState.theme.chromeFgColor
@@ -1117,6 +1158,9 @@ fun ReaderScreen(
                                 activeHrefClean == entry.cleanHref ||
                                     activeHrefClean.endsWith(entry.cleanHref)
                                 )
+                            val chapterStartPage = remember(entry.cleanHref, pageIndex) {
+                                pageIndex.startPageForHref(entry.cleanHref)
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1131,6 +1175,7 @@ fun ReaderScreen(
                                         top = 14.dp,
                                         bottom = 14.dp
                                     ),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
@@ -1146,8 +1191,17 @@ fun ReaderScreen(
                                         prefsState.theme.chromeFgColor.copy(alpha = 0.85f)
                                     },
                                     maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                if (chapterStartPage != null) {
+                                    Text(
+                                        text = "p. $chapterStartPage",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = prefsState.theme.chromeFgColor.copy(alpha = if (isCurrent) 0.85f else 0.55f),
+                                        modifier = Modifier.padding(start = 12.dp)
+                                    )
+                                }
                             }
                             HorizontalDivider(color = prefsState.theme.chromeFgColor.copy(alpha = 0.08f))
                         }

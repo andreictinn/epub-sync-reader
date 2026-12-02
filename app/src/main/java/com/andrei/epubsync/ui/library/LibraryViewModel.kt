@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 
@@ -78,6 +79,7 @@ class LibraryViewModel(
     application: Application,
     private val libraryDao: LibraryDao,
     private val scanner: LibraryScanner,
+    private val addTombstoneBookHashes: (Collection<String>) -> Unit = {},
     private val onRequestBackgroundSync: () -> Unit = {}
 ) : AndroidViewModel(application) {
 
@@ -391,12 +393,16 @@ class LibraryViewModel(
 
     fun saveBookOrganization(
         book: BookEntity,
+        title: String = book.title,
+        author: String? = book.author,
         genres: List<String>,
         isFinished: Boolean,
         finishedYear: Int?
     ) {
         viewModelScope.launch {
             val nowMs = System.currentTimeMillis()
+            val resolvedTitle = title.trim().ifBlank { book.title }
+            val resolvedAuthor = author?.trim()?.takeIf { it.isNotBlank() }
             val resolvedFinished = isFinished || finishedYear != null
             val resolvedYear = if (resolvedFinished) finishedYear else null
             val resolvedFinishedMs = when {
@@ -405,8 +411,10 @@ class LibraryViewModel(
                 else -> nowMs
             }
             val encodedGenres = BookGenres.encodeGenres(genres)
-            libraryDao.updateBookOrganization(
+            libraryDao.updateBookDetailsAndOrganization(
                 bookHash = book.bookHash,
+                title = resolvedTitle,
+                author = resolvedAuthor,
                 genresJson = encodedGenres,
                 isFinished = resolvedFinished,
                 finishedAtEpochMs = resolvedFinishedMs,
@@ -416,9 +424,58 @@ class LibraryViewModel(
             DiagnosticsLogger.log(
                 "INFO",
                 "LibraryViewModel",
-                "Organized '${book.title}': genres=${BookGenres.dedupeGenres(genres)}, finished=$resolvedFinished, year=${resolvedYear ?: "none"}"
+                "Updated '$resolvedTitle' (author=${resolvedAuthor ?: "none"}): genres=${BookGenres.dedupeGenres(genres)}, finished=$resolvedFinished, year=${resolvedYear ?: "none"}"
             )
             onRequestBackgroundSync()
+        }
+    }
+
+    fun deleteBooksFromLibrary(books: List<BookEntity>) {
+        if (books.isEmpty()) return
+        viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
+            val hashes = books.map { it.bookHash }.distinct()
+            var movedFiles = 0
+
+            withContext(Dispatchers.IO) {
+                for (book in books) {
+                    if (scanner.moveLocalBookFileToTrash(book)) {
+                        movedFiles++
+                    }
+                    val coverPath = book.coverCachePath
+                    if (!coverPath.isNullOrBlank() && coverPath != EpubCoverCache.NO_COVER_SENTINEL) {
+                        runCatching { File(coverPath).delete() }
+                    }
+                }
+                addTombstoneBookHashes(hashes)
+                libraryDao.softDeleteAnnotationsForBooks(hashes, nowMs)
+                libraryDao.deletePositionsByHashes(hashes)
+                libraryDao.deleteCachedFingerprintsByHashes(hashes)
+                libraryDao.deleteBooksByHashes(hashes)
+            }
+
+            DiagnosticsLogger.log(
+                "INFO",
+                "LibraryViewModel",
+                "Deleted ${hashes.size} book(s) from library (moved $movedFiles file(s) to /Books/.trash)"
+            )
+            onRequestBackgroundSync()
+        }
+    }
+
+    fun removeLocalFileOnly(book: BookEntity) {
+        viewModelScope.launch {
+            val moved = withContext(Dispatchers.IO) {
+                val movedFile = scanner.moveLocalBookFileToTrash(book)
+                libraryDao.clearLocalFile(book.bookHash)
+                libraryDao.deleteCachedFingerprintsByHashes(listOf(book.bookHash))
+                movedFile
+            }
+            DiagnosticsLogger.log(
+                "INFO",
+                "LibraryViewModel",
+                "Removed local file for '${book.title}' (movedToTrash=$moved, kept in Finished history)"
+            )
         }
     }
 
@@ -489,6 +546,7 @@ class LibraryViewModel(
         private val application: Application,
         private val libraryDao: LibraryDao,
         private val scanner: LibraryScanner,
+        private val addTombstoneBookHashes: (Collection<String>) -> Unit = {},
         private val onRequestBackgroundSync: () -> Unit = {}
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -496,7 +554,13 @@ class LibraryViewModel(
             require(modelClass.isAssignableFrom(LibraryViewModel::class.java)) {
                 "Unknown ViewModel class: ${modelClass.name}"
             }
-            return LibraryViewModel(application, libraryDao, scanner, onRequestBackgroundSync) as T
+            return LibraryViewModel(
+                application = application,
+                libraryDao = libraryDao,
+                scanner = scanner,
+                addTombstoneBookHashes = addTombstoneBookHashes,
+                onRequestBackgroundSync = onRequestBackgroundSync
+            ) as T
         }
     }
 }

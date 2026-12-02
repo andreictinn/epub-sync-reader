@@ -41,14 +41,17 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -155,6 +158,7 @@ fun LibraryScreen(
     var isSelectionMode by remember { mutableStateOf(false) }
     var selectedBookHashes by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showBulkOrganizeSheet by remember { mutableStateOf(false) }
+    var showBulkDeleteDialog by remember { mutableStateOf(false) }
 
     val activeEditingBook = editingBookSnapshot?.let { snap ->
         state.items.firstOrNull { it.book.bookHash == snap.bookHash }?.book ?: snap
@@ -202,11 +206,28 @@ fun LibraryScreen(
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold
                         )
-                        Button(
-                            onClick = { showBulkOrganizeSheet = true },
-                            enabled = selectedBookHashes.isNotEmpty()
-                        ) {
-                            Text("Edit Genre / Year")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { showBulkDeleteDialog = true },
+                                enabled = selectedBookHashes.isNotEmpty(),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Delete")
+                            }
+                            Button(
+                                onClick = { showBulkOrganizeSheet = true },
+                                enabled = selectedBookHashes.isNotEmpty()
+                            ) {
+                                Text("Edit Genre / Year")
+                            }
                         }
                     }
                 }
@@ -683,17 +704,95 @@ fun LibraryScreen(
     }
 
     activeEditingBook?.let { bookToEdit ->
+        val otherTitleKeys = remember(state.items, bookToEdit.bookHash) {
+            state.items
+                .asSequence()
+                .filter { it.book.bookHash != bookToEdit.bookHash }
+                .mapNotNull {
+                    com.andrei.epubsync.data.scanner.MetadataNormalizer.computeTitleDedupeKey(
+                        it.book.title,
+                        it.book.author
+                    )
+                }
+                .toSet()
+        }
         BookOrganizeSheet(
             book = bookToEdit,
             customGenres = state.customGenres,
+            existingTitleKeys = otherTitleKeys,
             onDismiss = { editingBookSnapshot = null },
-            onSave = { genres, isFinished, finishedYear ->
+            onSave = { title, author, genres, isFinished, finishedYear ->
                 viewModel.saveBookOrganization(
                     book = bookToEdit,
+                    title = title,
+                    author = author,
                     genres = genres,
                     isFinished = isFinished,
                     finishedYear = finishedYear
                 )
+            },
+            onDeleteFromLibrary = {
+                viewModel.deleteBooksFromLibrary(listOf(bookToEdit))
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Deleted “${bookToEdit.title}” (moved to /Books/.trash)")
+                }
+            },
+            onRemoveLocalFileOnly = {
+                viewModel.removeLocalFileOnly(bookToEdit)
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Removed local file for “${bookToEdit.title}” (kept in Finished history)")
+                }
+            }
+        )
+    }
+
+    if (showBulkDeleteDialog && selectedBookHashes.isNotEmpty()) {
+        val selectedBooks = remember(state.items, selectedBookHashes) {
+            state.items.map { it.book }.filter { it.bookHash in selectedBookHashes }
+        }
+        val finishedSelectedCount = selectedBooks.count { it.isFinished }
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteDialog = false },
+            title = {
+                Text("Delete ${selectedBooks.size} ${if (selectedBooks.size == 1) "book" else "books"}?")
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Local EPUB files will be moved to /Books/.trash (kept for 30 days) and removed across your synced devices. Reading minutes and streaks stay intact."
+                    )
+                    if (finishedSelectedCount > 0) {
+                        Text(
+                            text = "Note: $finishedSelectedCount selected ${if (finishedSelectedCount == 1) "book is" else "books are"} marked Finished and will be removed from your Finished Books count.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val count = selectedBooks.size
+                        showBulkDeleteDialog = false
+                        viewModel.deleteBooksFromLibrary(selectedBooks)
+                        isSelectionMode = false
+                        selectedBookHashes = emptySet()
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar("Deleted $count ${if (count == 1) "book" else "books"} (moved to /Books/.trash)")
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkDeleteDialog = false }) {
+                    Text("Cancel")
+                }
             }
         )
     }

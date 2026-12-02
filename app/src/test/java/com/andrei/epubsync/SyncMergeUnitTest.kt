@@ -381,6 +381,80 @@ class SyncMergeUnitTest {
         assertEquals(listOf("Sci-Fi", "Classics"), merged.genreList())
     }
 
+    @Test
+    fun `syncNow propagates renamed title and author to other devices and removes tombstoned books while preserving sessions`() = runTest {
+        val dao = FakeSyncDao()
+        dao.upsertBook(
+            BookEntity(
+                bookHash = "dune-1",
+                title = "Dune_v2_final",
+                author = "Herbert, Frank",
+                localUri = "file:///storage/emulated/0/Books/dune.epub",
+                addedAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_000L,
+                needsSync = false
+            )
+        )
+        dao.upsertBook(
+            BookEntity(
+                bookHash = "junk-book",
+                title = "Sample PDF Converted",
+                localUri = "file:///storage/emulated/0/Books/sample.epub",
+                addedAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_000L,
+                needsSync = false
+            )
+        )
+        dao.insertSession(
+            ReadingSessionEntity(
+                sessionId = "sess-junk-1",
+                bookHash = "junk-book",
+                deviceId = "pixel",
+                deviceLabel = "Pixel",
+                startedAtEpochMs = 2_000L,
+                endedAtEpochMs = 2_600L,
+                activeDurationMs = 60_000L,
+                startProgression = 0.0,
+                endProgression = 0.05,
+                needsSync = false
+            )
+        )
+
+        val remoteBundle = SyncBundlePayload(
+            schemaVersion = SyncBundlePayload.CURRENT_SCHEMA_VERSION,
+            exportedAtEpochMs = 5_000L,
+            exportedByDeviceId = "pixel",
+            exportedByDeviceLabel = "Pixel",
+            books = listOf(
+                BookSyncPayload(
+                    bookHash = "dune-1",
+                    title = "Dune",
+                    author = "Frank Herbert",
+                    addedAtEpochMs = 1_000L,
+                    updatedAtEpochMs = 5_000L
+                )
+            ),
+            deletedBookHashes = listOf("junk-book")
+        )
+
+        val stateStore = FakeSyncStateStore()
+        val adapter = InMemoryGistAdapter(initial = remoteBundle)
+        val engine = SyncEngine(dao, adapter, stateStore, "tablet", "Fire Max 11")
+
+        val result = engine.syncNow()
+        assertTrue(result is SyncResult.Success)
+
+        val renamed = dao.getBookByHash("dune-1")!!
+        assertEquals("Dune", renamed.title)
+        assertEquals("Frank Herbert", renamed.author)
+        assertEquals("file:///storage/emulated/0/Books/dune.epub", renamed.localUri)
+
+        // Tombstoned book is removed locally, while reading session history is preserved
+        assertNull(dao.getBookByHash("junk-book"))
+        assertTrue("junk-book" in stateStore.getTombstoneBookHashes())
+        assertEquals(1, dao.getAllSessions().size)
+    }
+
     private class FakeSyncStateStore : SyncStateStore {
         private val _state = MutableStateFlow(SyncConfigState(gistId = "g1", githubToken = "t1"))
         override val state: StateFlow<SyncConfigState> = _state
@@ -395,6 +469,7 @@ class SyncMergeUnitTest {
 
         override fun getTombstoneBookHashes(): Set<String> = tombstones.toSet()
         override fun addTombstoneBookHashes(hashes: Collection<String>) { tombstones.addAll(hashes) }
+        override fun clearTombstoneBookHashes() { tombstones.clear() }
     }
 
     private class InMemoryGistAdapter(initial: SyncBundlePayload?) : SyncAdapter {
@@ -451,6 +526,32 @@ class SyncMergeUnitTest {
                 )
             }
         }
+        override suspend fun updateBookDetailsAndOrganization(
+            bookHash: String,
+            title: String,
+            author: String?,
+            genresJson: String?,
+            isFinished: Boolean,
+            finishedAtEpochMs: Long?,
+            finishedYear: Int?,
+            updatedAtEpochMs: Long
+        ) {
+            books[bookHash]?.let {
+                books[bookHash] = it.copy(
+                    title = title,
+                    author = author,
+                    genresJson = genresJson,
+                    isFinished = isFinished,
+                    finishedAtEpochMs = finishedAtEpochMs,
+                    finishedYear = finishedYear,
+                    updatedAtEpochMs = updatedAtEpochMs,
+                    needsSync = true
+                )
+            }
+        }
+        override suspend fun clearLocalFile(bookHash: String) {
+            books[bookHash]?.let { books[bookHash] = it.copy(localUri = null) }
+        }
         override suspend fun updateSuggestedGenres(bookHash: String, suggestedGenresJson: String?) {
             books[bookHash]?.let { books[bookHash] = it.copy(suggestedGenresJson = suggestedGenresJson) }
         }
@@ -484,10 +585,16 @@ class SyncMergeUnitTest {
         override suspend fun softDeleteAnnotation(annotationId: String, updatedAtEpochMs: Long) {
             annotations[annotationId]?.let { annotations[annotationId] = it.copy(isDeleted = true, updatedAtEpochMs = updatedAtEpochMs) }
         }
+        override suspend fun softDeleteAnnotationsForBooks(bookHashes: List<String>, updatedAtEpochMs: Long) {
+            annotations.values.filter { it.bookHash in bookHashes }.forEach {
+                annotations[it.annotationId] = it.copy(isDeleted = true, updatedAtEpochMs = updatedAtEpochMs, needsSync = true)
+            }
+        }
         override suspend fun markAnnotationsSynced(annotationIds: List<String>) {
             annotationIds.forEach { id -> annotations[id]?.let { annotations[id] = it.copy(needsSync = false) } }
         }
         override suspend fun getCachedFingerprint(uriString: String): FileFingerprintCacheEntity? = null
         override suspend fun upsertCachedFingerprint(entry: FileFingerprintCacheEntity) {}
+        override suspend fun deleteCachedFingerprintsByHashes(bookHashes: List<String>) {}
     }
 }

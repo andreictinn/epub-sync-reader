@@ -135,6 +135,17 @@ enum class ReaderFontChoice(
     PUBLISHER("Book Default", null)
 }
 
+enum class ReaderFooterMode(val label: String) {
+    ALL("Page + % + Time"),
+    PAGE_ONLY("Page Only"),
+    PERCENT_AND_TIME("% + Time");
+
+    fun next(): ReaderFooterMode {
+        val list = entries
+        return list[(ordinal + 1) % list.size]
+    }
+}
+
 @Serializable
 data class ReaderPrefsState(
     val theme: ReaderTheme = ReaderTheme.LIGHT,
@@ -143,7 +154,8 @@ data class ReaderPrefsState(
     val fontSize: Double = 1.0,
     val keepScreenOn: Boolean = true,
     val customBrightness: Float = -1f,
-    val distractionFreeMode: Boolean = true
+    val distractionFreeMode: Boolean = true,
+    val footerMode: ReaderFooterMode = ReaderFooterMode.ALL
 )
 
 class ReaderPrefsStore(context: Context) {
@@ -159,6 +171,8 @@ class ReaderPrefsStore(context: Context) {
         val keepAwake = prefs.getBoolean("keep_screen_on", true)
         val brightness = prefs.getFloat("custom_brightness", -1f)
         val distractionFree = prefs.getBoolean("distraction_free_mode", true)
+        val footerModeName = prefs.getString("footer_mode", ReaderFooterMode.ALL.name)
+            ?: ReaderFooterMode.ALL.name
 
         return ReaderPrefsState(
             theme = runCatching { ReaderTheme.valueOf(themeName) }.getOrDefault(ReaderTheme.LIGHT),
@@ -169,7 +183,9 @@ class ReaderPrefsStore(context: Context) {
             fontSize = fontSize,
             keepScreenOn = keepAwake,
             customBrightness = if (brightness < 0f) -1f else brightness.coerceIn(0.04f, 1.0f),
-            distractionFreeMode = distractionFree
+            distractionFreeMode = distractionFree,
+            footerMode = runCatching { ReaderFooterMode.valueOf(footerModeName) }
+                .getOrDefault(ReaderFooterMode.ALL)
         )
     }
 
@@ -182,6 +198,7 @@ class ReaderPrefsStore(context: Context) {
             .putBoolean("keep_screen_on", state.keepScreenOn)
             .putFloat("custom_brightness", state.customBrightness)
             .putBoolean("distraction_free_mode", state.distractionFreeMode)
+            .putString("footer_mode", state.footerMode.name)
             .apply()
     }
 }

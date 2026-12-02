@@ -18,7 +18,7 @@
         android:name=".EpubSyncApplication"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
-        android:label="EPUB Sync Reader"
+        android:label="Vellum"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.EpubSyncReader">

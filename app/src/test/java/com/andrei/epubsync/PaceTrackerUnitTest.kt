@@ -77,6 +77,17 @@ class PaceTrackerUnitTest {
             finishedYear: Int?,
             updatedAtEpochMs: Long
         ) {}
+        override suspend fun updateBookDetailsAndOrganization(
+            bookHash: String,
+            title: String,
+            author: String?,
+            genresJson: String?,
+            isFinished: Boolean,
+            finishedAtEpochMs: Long?,
+            finishedYear: Int?,
+            updatedAtEpochMs: Long
+        ) {}
+        override suspend fun clearLocalFile(bookHash: String) {}
         override suspend fun updateSuggestedGenres(bookHash: String, suggestedGenresJson: String?) {}
         override suspend fun markBookStartedIfUnset(
             bookHash: String,
@@ -104,8 +115,10 @@ class PaceTrackerUnitTest {
         override suspend fun getAllAnnotations(): List<AnnotationEntity> = emptyList()
         override suspend fun upsertAnnotation(annotation: AnnotationEntity) {}
         override suspend fun softDeleteAnnotation(annotationId: String, updatedAtEpochMs: Long) {}
+        override suspend fun softDeleteAnnotationsForBooks(bookHashes: List<String>, updatedAtEpochMs: Long) {}
         override suspend fun markAnnotationsSynced(annotationIds: List<String>) {}
         override suspend fun getCachedFingerprint(uriString: String): FileFingerprintCacheEntity? = null
         override suspend fun upsertCachedFingerprint(entry: FileFingerprintCacheEntity) {}
+        override suspend fun deleteCachedFingerprintsByHashes(bookHashes: List<String>) {}
     }
 }

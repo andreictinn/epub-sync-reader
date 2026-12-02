@@ -63,6 +63,23 @@ class LibraryScanner(
     )
 
     /**
+     * Moves a book's local EPUB file (when stored as a direct file:// URI) safely into
+     * /Books/.trash (30-day retention). Returns true if a local file was moved.
+     */
+    suspend fun moveLocalBookFileToTrash(book: BookEntity): Boolean = withContext(Dispatchers.IO) {
+        val rawUri = book.localUri ?: return@withContext false
+        val parsed = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return@withContext false
+        if (parsed.scheme != "file") return@withContext false
+        val path = parsed.path ?: return@withContext false
+        val file = File(path)
+        if (!file.exists()) return@withContext false
+        val primaryRoot = Environment.getExternalStorageDirectory()
+        val canonicalBooksDir = resolveCanonicalBooksDir(primaryRoot)
+        val trashDir = File(canonicalBooksDir, ".trash").apply { mkdirs() }
+        moveFileToTrash(file, trashDir, book.bookHash)
+    }
+
+    /**
      * Scans all shared storage volumes (internal + external microSD), moves stray EPUBs into
      * /Books, moves exact or alternate-edition duplicates safely into /Books/.trash (30-day
      * retention, never hard-deleting immediately), and tombstones duplicate hashes across sync.
@@ -159,9 +176,9 @@ class LibraryScanner(
                     return null
                 }
                 val meta = EpubMetadataExtractor.extractFromFile(file)
-                title = meta.title
-                author = meta.author
                 val existing = existingBooksByHash[hash]
+                title = existing?.title?.takeIf { it.isNotBlank() } ?: meta.title
+                author = existing?.author?.takeIf { it.isNotBlank() } ?: meta.author
                 val coverPath = if (EpubCoverCache.hasValidCachedEntry(existing?.coverCachePath)) {
                     existing?.coverCachePath
                 } else {
@@ -172,7 +189,7 @@ class LibraryScanner(
                 val entity = if (existing != null) {
                     existing.copy(
                         title = title,
-                        author = author ?: existing.author,
+                        author = author,
                         localUri = uriStr,
                         coverCachePath = coverPath,
                         fileSizeBytes = size,
@@ -468,8 +485,8 @@ class LibraryScanner(
 
                 val entity = if (existing != null) {
                     existing.copy(
-                        title = meta.title,
-                        author = meta.author ?: existing.author,
+                        title = existing.title.ifBlank { meta.title },
+                        author = existing.author?.takeIf { it.isNotBlank() } ?: meta.author,
                         localUri = uriStr,
                         coverCachePath = coverPath,
                         fileSizeBytes = doc.sizeBytes,

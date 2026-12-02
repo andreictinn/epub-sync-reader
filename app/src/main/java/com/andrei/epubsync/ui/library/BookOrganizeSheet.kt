@@ -18,8 +18,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -49,6 +52,7 @@ import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.model.BookGenres
 import com.andrei.epubsync.data.model.genreList
 import com.andrei.epubsync.data.model.suggestedGenreList
+import com.andrei.epubsync.data.scanner.MetadataNormalizer
 import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -56,15 +60,31 @@ import java.time.LocalDate
 fun BookOrganizeSheet(
     book: BookEntity,
     customGenres: List<String>,
+    existingTitleKeys: Set<String> = emptySet(),
     onDismiss: () -> Unit,
-    onSave: (genres: List<String>, isFinished: Boolean, finishedYear: Int?) -> Unit
+    onSave: (title: String, author: String?, genres: List<String>, isFinished: Boolean, finishedYear: Int?) -> Unit,
+    onDeleteFromLibrary: (() -> Unit)? = null,
+    onRemoveLocalFileOnly: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val currentYear = remember { LocalDate.now().year }
 
+    var titleDraft by remember(book.bookHash) { mutableStateOf(book.title) }
+    var authorDraft by remember(book.bookHash) { mutableStateOf(book.author.orEmpty()) }
     var selectedGenres by remember(book.bookHash) { mutableStateOf(book.genreList()) }
     var isFinished by remember(book.bookHash) { mutableStateOf(book.isFinished) }
     var finishedYear by remember(book.bookHash) { mutableStateOf(book.finishedYear) }
+    var showDeleteDialog by remember(book.bookHash) { mutableStateOf(false) }
+
+    val draftTitleKey = remember(titleDraft, authorDraft) {
+        MetadataNormalizer.computeTitleDedupeKey(
+            titleDraft.trim().ifBlank { book.title },
+            authorDraft.trim().takeIf { it.isNotBlank() }
+        )
+    }
+    val hasTitleCollision = remember(draftTitleKey, existingTitleKeys) {
+        draftTitleKey != null && draftTitleKey in existingTitleKeys
+    }
 
     var showCustomYearInput by remember(book.bookHash) { mutableStateOf(false) }
     var customYearText by remember(book.bookHash) { mutableStateOf("") }
@@ -134,17 +154,35 @@ fun BookOrganizeSheet(
             // Header
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "Organize Book",
+                    text = "Edit & Organize Book",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold
                 )
-                Text(
-                    text = book.title + (book.author?.let { " — $it" } ?: ""),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+            }
+
+            // Section 0: Rename (Title & Author)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = titleDraft,
+                    onValueChange = { titleDraft = it },
+                    label = { Text("Title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = authorDraft,
+                    onValueChange = { authorDraft = it },
+                    label = { Text("Author") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (hasTitleCollision) {
+                    Text(
+                        text = "Another book in your library already uses this title and author. Scanning may treat one as a duplicate.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
             }
 
             HorizontalDivider()
@@ -408,14 +446,100 @@ fun BookOrganizeSheet(
                 }
                 Button(
                     onClick = {
-                        onSave(selectedGenres, isFinished, finishedYear)
+                        onSave(
+                            titleDraft.trim().ifBlank { book.title },
+                            authorDraft.trim().takeIf { it.isNotBlank() },
+                            selectedGenres,
+                            isFinished,
+                            finishedYear
+                        )
                         onDismiss()
                     },
+                    enabled = titleDraft.isNotBlank(),
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Save")
                 }
             }
+
+            if (onDeleteFromLibrary != null) {
+                HorizontalDivider()
+                OutlinedButton(
+                    onClick = { showDeleteDialog = true },
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text("Delete Book")
+                }
+            }
         }
+    }
+
+    if (showDeleteDialog && onDeleteFromLibrary != null) {
+        val hasLocalFile = !book.localUri.isNullOrBlank()
+        val offerKeepHistory = book.isFinished && hasLocalFile && onRemoveLocalFileOnly != null
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            title = { Text("Delete “${book.title}”?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (hasLocalFile) {
+                            "This moves the EPUB to /Books/.trash (kept for 30 days) and removes the book from your library across synced devices. Your reading minutes and streaks stay intact."
+                        } else {
+                            "This removes the book from your library across synced devices. Your reading minutes and streaks stay intact."
+                        }
+                    )
+                    if (book.isFinished) {
+                        Text(
+                            text = "Note: This book is marked Finished. Deleting it completely will lower your Finished Books count." +
+                                if (offerKeepHistory) " You can remove the local file only to free up storage while keeping it in your Finished history." else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    if (offerKeepHistory) {
+                        TextButton(
+                            onClick = {
+                                showDeleteDialog = false
+                                onRemoveLocalFileOnly?.invoke()
+                                onDismiss()
+                            }
+                        ) {
+                            Text("Remove File Only (Keep History)")
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            showDeleteDialog = false
+                            onDeleteFromLibrary()
+                            onDismiss()
+                        },
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        )
+                    ) {
+                        Text(if (offerKeepHistory) "Delete Completely" else "Delete")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }

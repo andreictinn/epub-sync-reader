@@ -8,6 +8,7 @@ import com.andrei.epubsync.analytics.GamificationPrefsStore
 import com.andrei.epubsync.analytics.ReadingPaceTracker
 import com.andrei.epubsync.data.db.AppDatabase
 import com.andrei.epubsync.data.scanner.LibraryScanner
+import com.andrei.epubsync.diagnostics.DiagnosticsLogger
 import com.andrei.epubsync.reader.ReaderPositionRepository
 import com.andrei.epubsync.sync.GitHubGistSyncAdapter
 import com.andrei.epubsync.sync.SyncEngine
@@ -92,6 +93,8 @@ class EpubSyncApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        DiagnosticsLogger.init(this)
+        DiagnosticsLogger.log("INFO", "App", "Started Vellum")
         container = AppContainer(this)
     }
 }

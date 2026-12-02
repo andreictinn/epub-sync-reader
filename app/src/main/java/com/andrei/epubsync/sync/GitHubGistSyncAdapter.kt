@@ -99,7 +99,7 @@ class GitHubGistSyncAdapter(
         return@withContext try {
             val encodedBundle = json.encodeToString(bundle)
             val patchBody = buildJsonObject {
-                put("description", "EPUB Sync Reader — Cross-Device State & Reading Analytics")
+                put("description", "Vellum — Cross-Device State & Reading Analytics")
                 putJsonObject("files") {
                     putJsonObject(GIST_FILENAME) {
                         put("content", encodedBundle)

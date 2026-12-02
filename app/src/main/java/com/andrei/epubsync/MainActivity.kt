@@ -143,6 +143,7 @@ private fun EpubSyncApp(container: AppContainer) {
             application = application,
             libraryDao = container.database.libraryDao(),
             scanner = container.libraryScanner,
+            addTombstoneBookHashes = { container.syncPrefsStore.addTombstoneBookHashes(it) },
             onRequestBackgroundSync = { container.triggerBackgroundSync() }
         )
     }
@@ -223,8 +224,8 @@ private fun EpubSyncApp(container: AppContainer) {
                 onSetPinnedTitle = { title ->
                     container.gamificationPrefsStore.setPinnedTitle(title)
                 },
-                onSaveBookOrganization = { book, genres, isFinished, finishedYear ->
-                    libraryVm.saveBookOrganization(book, genres, isFinished, finishedYear)
+                onSaveBookOrganization = { book, title, author, genres, isFinished, finishedYear ->
+                    libraryVm.saveBookOrganization(book, title, author, genres, isFinished, finishedYear)
                 },
                 onEnsureSuggestedGenres = { book ->
                     libraryVm.ensureSuggestedGenresLoaded(book)

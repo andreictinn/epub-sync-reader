@@ -113,7 +113,7 @@ fun InsightsScreen(
     gamificationPrefs: GamificationPrefsState,
     onToggleGamification: (Boolean) -> Unit,
     onSetPinnedTitle: (String?) -> Unit,
-    onSaveBookOrganization: (book: BookEntity, genres: List<String>, isFinished: Boolean, finishedYear: Int?) -> Unit,
+    onSaveBookOrganization: (book: BookEntity, title: String, author: String?, genres: List<String>, isFinished: Boolean, finishedYear: Int?) -> Unit,
     onEnsureSuggestedGenres: (BookEntity) -> Unit,
     onBack: () -> Unit
 ) {
@@ -555,8 +555,8 @@ fun InsightsScreen(
             book = bookToEdit,
             customGenres = customGenres,
             onDismiss = { editingBookSnapshot = null },
-            onSave = { genres, isFinished, finishedYear ->
-                onSaveBookOrganization(bookToEdit, genres, isFinished, finishedYear)
+            onSave = { title, author, genres, isFinished, finishedYear ->
+                onSaveBookOrganization(bookToEdit, title, author, genres, isFinished, finishedYear)
             }
         )
     }
@@ -567,7 +567,7 @@ fun InsightsScreen(
             books = books,
             onDismiss = { addToYearTarget = null },
             onAssignBookToYear = { book, targetYear ->
-                onSaveBookOrganization(book, book.genreList(), true, targetYear)
+                onSaveBookOrganization(book, book.title, book.author, book.genreList(), true, targetYear)
                 addToYearTarget = null
             }
         )

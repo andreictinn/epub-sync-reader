@@ -20,6 +20,7 @@ interface SyncStateStore {
     fun recordSyncOutcome(summary: String, syncedAtEpochMs: Long? = null)
     fun getTombstoneBookHashes(): Set<String>
     fun addTombstoneBookHashes(hashes: Collection<String>)
+    fun clearTombstoneBookHashes()
 }
 
 class SyncPrefsStore(context: Context) : SyncStateStore {
@@ -86,5 +87,9 @@ class SyncPrefsStore(context: Context) : SyncStateStore {
         if (hashes.isEmpty()) return
         val updated = getTombstoneBookHashes().toMutableSet().apply { addAll(hashes) }
         prefs.edit().putStringSet("deleted_book_hashes", updated).apply()
+    }
+
+    override fun clearTombstoneBookHashes() {
+        prefs.edit().remove("deleted_book_hashes").apply()
     }
 }
