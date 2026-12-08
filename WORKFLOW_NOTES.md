@@ -1,6 +1,6 @@
 # AI App Development — Workflow & Kaizen Log
 
-**Owner:** Andrei Constantin  
+**Owner:** andreictinn  
 **Project:** Vellum — Local-First EPUB Sync Reader (Android: Pixel 11 Pro & Fire Max 11 + Private Gist Sync)  
 **Started:** 2026-11-26
 
@@ -36,12 +36,12 @@
    - *Merge Ordering Rule:* Always **Pull -> Merge -> Push** (rather than Push-before-Pull) so an older offline device never overwrites newer reading progress on the remote Gist.
    - *End-to-End Verification:* Provisioned `Google Pixel 11 Pro` over USB without printing or exposing tokens in chat/Git, and verified the live Secret Gist received **16 deduplicated books** (SHA-256 hashing automatically deduplicated 2 identical EPUB files out of the 17 files moved from Downloads!), **5 reading positions**, and **1 active reading session**.
 9. **Closing the Loop to Personal Data Analysis & Cloud CI (Slice 3):**
-   - Cut low-signal feature fluff (`recommendFromShelf` title-word matching) in favour of clean habit KPIs (active minutes, 7-day rolling time, current streak, device usage split, recent session feed, and 1-tap CSV export) plus a zero-dependency [fetch_reading_analytics.py](file:///c:/AI%20dev/Epub%20reader/scripts/fetch_reading_analytics.py) script for Power BI / Pandas.
+   - Cut low-signal feature fluff (`recommendFromShelf` title-word matching) in favour of clean habit KPIs (active minutes, 7-day rolling time, current streak, device usage split, recent session feed, and 1-tap CSV export) plus a zero-dependency [fetch_reading_analytics.py](scripts/fetch_reading_analytics.py) script for Power BI / Pandas.
    - *Android Signing Note for Future Over-The-Air Updates:* Android requires app updates to share the same signing certificate. Laptop USB builds use `~/.android/debug.keystore`; if switching between laptop-built APKs and GitHub Actions cloud-built APKs on the same device without uninstalling first, configure the same keystore in GitHub Repository Secrets.
 10. **Blanket `*.jar` in `.gitignore` Breaks `./gradlew` in CI:**
    - *Catch:* The handover's `.gitignore` included `*.jar` without `!gradle/wrapper/gradle-wrapper.jar`. Local builds succeeded because `gradle-wrapper.jar` existed on disk, while GitHub Actions failed immediately with `ClassNotFoundException: org.gradle.wrapper.GradleWrapperMain`. Always whitelist `!gradle/wrapper/gradle-wrapper.jar` in Gradle projects.
 11. **Windows Explorer MTP Truncation vs. Content-Addressed `adb` Sync:**
-   - *Catch:* Copying 250+ EPUBs via Windows Explorer MTP silently stopped alphabetically around `T–Y` (due to MTP batch limits and >260-char `MAX_PATH` Anna's Archive filenames). Using `adb` + `sha256sum` pulled all missing files at 35+ MB/s while truncating overly long filenames without altering file content hashes.
+   - *Catch:* Copying 250+ EPUBs via Windows Explorer MTP silently stopped alphabetically around `T–Y` (due to MTP batch limits and >260-char `MAX_PATH` ebook filenames). Using `adb` + `sha256sum` pulled all missing files at 35+ MB/s while truncating overly long filenames without altering file content hashes.
 12. **Normalize Metadata In-App Rather Than Mutating EPUB ZIPs + Tombstone Deletions:**
    - *Why:* Editing internal `.opf` XML inside an `.epub` changes its `SHA-256` `bookHash` and orphans synced bookmarks. Normalizing titles/authors inside `MetadataNormalizer.kt` fixes messy publisher metadata permanently while preserving hashes; adding `deletedBookHashes` tombstones prevents pruned duplicate editions from resurrecting across devices on sync.
    - *Unit Test Save:* JUnit caught a greedy case-insensitive regex eating book titles in 2 milliseconds before deploying to any device.
@@ -82,8 +82,8 @@
 ---
 
 ## 4. Installed Lean Toolchain (As-Built Reference)
-- **Git (`2.56.1`):** `C:\AI dev\Git\cmd\git.exe`
+- **Git (`2.56.1`):** Installed locally on PATH (`git`)
 - **JDK 21 LTS (Eclipse Temurin):** `C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot`
-- **GitHub CLI (`gh 2.106.0`):** Installed via `winget` (`C:\Program Files\GitHub CLI\gh.exe`)
-- **Android Command-Line SDK (`~1.2 GB`, no Android Studio IDE bloat):** `C:\Users\andre\AppData\Local\Android\Sdk` (`platform-tools` / `adb.exe`, `platforms;android-36`, `build-tools;35.0.0`)
+- **GitHub CLI (`gh 2.106.0`):** Installed via `winget` (`gh`)
+- **Android Command-Line SDK (`~1.2 GB`, no Android Studio IDE bloat):** `%LOCALAPPDATA%\Android\Sdk` (`platform-tools` / `adb.exe`, `platforms;android-36`, `build-tools;35.0.0`)
 - **Gradle Wrapper (`8.11.1`):** Self-contained inside the repository (`.\gradlew.bat`)

@@ -59,7 +59,7 @@ object MetadataNormalizer {
         }
 
         // 2. Repair junk/placeholder OPF titles ("book", "Untitled Document") or missing author from filename
-        val fromFile = parseAnnaOrCalibreFilename(fallbackFileName)
+        val fromFile = parseDelimitedEbookFilename(fallbackFileName)
         if (title.isBlank() || title.lowercase() in JUNK_TITLES) {
             if (fromFile != null) {
                 title = fromFile.title
@@ -245,7 +245,7 @@ object MetadataNormalizer {
     private fun looksLikePersonCommaName(s: String): Boolean =
         s.count { it == ',' } == 1 && s.split(',').first().trim().split(' ').size == 1
 
-    private fun parseAnnaOrCalibreFilename(fileName: String?): NormalizedMetadata? {
+    private fun parseDelimitedEbookFilename(fileName: String?): NormalizedMetadata? {
         if (fileName.isNullOrBlank()) return null
         val stem = cleanRawFilenameStem(fileName)
         if (stem.contains(" -- ")) {
@@ -272,7 +272,7 @@ object MetadataNormalizer {
         fileName
             .removeSuffix(".epub")
             .removeSuffix(".EPUB")
-            .replace(Regex("^_OceanofPDF\\.com_", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("^_[A-Za-z0-9.-]+\\.(?:com|org|net)_", RegexOption.IGNORE_CASE), "")
             .replace('_', ' ')
             .replace(Regex("\\s+"), " ")
             .trim()

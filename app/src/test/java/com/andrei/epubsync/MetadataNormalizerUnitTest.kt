@@ -64,7 +64,7 @@ class MetadataNormalizerUnitTest {
     }
 
     @Test
-    fun `repairs junk book title and missing author from Anna Archive filenames`() {
+    fun `repairs junk book title and missing author from delimited filenames`() {
         val brown = MetadataNormalizer.normalize(
             rawTitle = "book",
             rawAuthor = "Unknown",

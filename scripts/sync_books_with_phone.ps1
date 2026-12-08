@@ -1,9 +1,9 @@
-# Bidirectional SHA-256 EPUB library sync between C:\Users\andre\Desktop\Books and a USB-connected Android/Fire device.
+# Bidirectional SHA-256 EPUB library sync between Desktop\Books and a USB-connected Android/Fire device.
 # Pulls any unique EPUBs from the phone/tablet that aren't on the laptop yet, then pushes all missing EPUBs to /storage/emulated/0/Books.
 $ErrorActionPreference = "Stop"
 
 $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
-$localDir = "C:\Users\andre\Desktop\Books"
+$localDir = Join-Path $env:USERPROFILE "Desktop\Books"
 $remoteBooksDir = "/storage/emulated/0/Books"
 
 if (-not (Test-Path -LiteralPath $localDir)) {
