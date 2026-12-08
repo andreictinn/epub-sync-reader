@@ -38,9 +38,10 @@ jobs:
           DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
         run: |
           if [ -n "$DEBUG_KEYSTORE_B64" ]; then
-            mkdir -p "$HOME/.android"
-            printf '%s' "$DEBUG_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
-            echo "Restored shared debug keystore."
+            KEYSTORE_PATH="$RUNNER_TEMP/vellum-debug.keystore"
+            printf '%s' "$DEBUG_KEYSTORE_B64" | tr -d '\r\n' | base64 -d > "$KEYSTORE_PATH"
+            echo "VELLUM_DEBUG_KEYSTORE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "Restored shared debug keystore to $KEYSTORE_PATH."
           else
             echo "DEBUG_KEYSTORE_B64 not set; using ephemeral debug keystore."
           fi

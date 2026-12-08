@@ -21,6 +21,15 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val customKeystore = System.getenv("VELLUM_DEBUG_KEYSTORE")
+            if (!customKeystore.isNullOrBlank()) {
+                storeFile = file(customKeystore)
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
