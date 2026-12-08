@@ -229,7 +229,7 @@ fun DiagnosticsScreen(
                 }
             }
 
-            items(logs.reversed(), key = { "${it.timestampIso}-${it.tag}-${it.message.hashCode()}" }) { entry ->
+            items(logs.reversed(), key = { it.id }) { entry ->
                 Text(
                     text = "${entry.timestampIso.takeLast(12)} [${entry.level}] ${entry.tag}: ${entry.message}",
                     style = MaterialTheme.typography.bodySmall,

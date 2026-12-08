@@ -46,6 +46,51 @@ class PaceTrackerUnitTest {
         assertNotNull(estimate.estimatedMinutesRemaining)
     }
 
+    @Test
+    fun `long uninterrupted sessions over 25k words count toward WPM while fast flipping outliers are excluded`() {
+        val fakeDao = InMemoryLibraryDao()
+        val tracker = ReadingPaceTracker(
+            libraryDao = fakeDao,
+            deviceId = "pixel-11-pro",
+            deviceLabel = "Pixel 11 Pro"
+        )
+
+        val longMarathonSession = ReadingSessionEntity(
+            sessionId = "marathon-1",
+            bookHash = "epic-book",
+            deviceId = "pixel-11-pro",
+            deviceLabel = "Pixel 11 Pro",
+            startedAtEpochMs = 1_000L,
+            endedAtEpochMs = 7_201_000L,
+            activeDurationMs = 7_200_000L, // 120 minutes
+            startProgression = 0.0,
+            endProgression = 0.36,
+            estimatedWordsRead = 36_000 // 300 WPM over 2 hours
+        )
+        val fastFlipOutlier = ReadingSessionEntity(
+            sessionId = "flip-1",
+            bookHash = "epic-book",
+            deviceId = "pixel-11-pro",
+            deviceLabel = "Pixel 11 Pro",
+            startedAtEpochMs = 8_000_000L,
+            endedAtEpochMs = 8_060_000L,
+            activeDurationMs = 60_000L, // 1 minute
+            startProgression = 0.36,
+            endProgression = 0.56,
+            estimatedWordsRead = 20_000 // 20,000 WPM — clearly flipping pages
+        )
+
+        val estimate = tracker.estimatePace(
+            bookSessions = listOf(longMarathonSession, fastFlipOutlier),
+            currentProgression = 0.50,
+            allSessions = listOf(longMarathonSession, fastFlipOutlier),
+            bookEstimatedTotalWords = 100_000
+        )
+
+        assertEquals(300, estimate.estimatedWordsPerMinute)
+        assertEquals(166, estimate.estimatedMinutesRemaining)
+    }
+
     private class InMemoryLibraryDao : LibraryDao {
         val sessions = mutableListOf<ReadingSessionEntity>()
         private val booksFlow = MutableStateFlow<List<BookEntity>>(emptyList())

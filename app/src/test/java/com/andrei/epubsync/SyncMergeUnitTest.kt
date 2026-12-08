@@ -569,6 +569,104 @@ class SyncMergeUnitTest {
         assertEquals(listOf("Slow pace", "Not my vibe"), pushedDnf.ratingTags)
     }
 
+    @Test
+    fun `syncNow soft-deletes local annotations for remotely tombstoned books`() = runTest {
+        val dao = FakeSyncDao()
+        dao.upsertBook(
+            BookEntity(
+                bookHash = "deleted-book",
+                title = "Old Copy",
+                addedAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_000L,
+                needsSync = false
+            )
+        )
+        dao.upsertAnnotation(
+            AnnotationEntity(
+                annotationId = "ann-orphan",
+                bookHash = "deleted-book",
+                kind = AnnotationEntity.KIND_HIGHLIGHT,
+                locatorJson = """{"href":"ch1.xhtml"}""",
+                progression = 0.2,
+                selectedText = "Some quote",
+                sourceDeviceLabel = "Pixel",
+                createdAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_000L,
+                isDeleted = false,
+                needsSync = false
+            )
+        )
+
+        val remote = SyncBundlePayload(
+            schemaVersion = SyncBundlePayload.CURRENT_SCHEMA_VERSION,
+            exportedAtEpochMs = 5_000L,
+            exportedByDeviceId = "fire-max-11",
+            exportedByDeviceLabel = "Amazon Fire Max 11",
+            deletedBookHashes = listOf("deleted-book")
+        )
+        val engine = SyncEngine(
+            libraryDao = dao,
+            adapter = InMemoryGistAdapter(initial = remote),
+            prefsStore = FakeSyncStateStore(),
+            localDeviceId = "pixel-11-pro",
+            localDeviceLabel = "Google Pixel 11 Pro"
+        )
+
+        val res = engine.syncNow()
+        assertTrue(res is SyncResult.Success)
+        assertNull(dao.getBookByHash("deleted-book"))
+        assertTrue(dao.getAllAnnotations().single().isDeleted)
+    }
+
+    @Test
+    fun `syncNow preserves needsSync when a book is edited while push is in flight`() = runTest {
+        val dao = FakeSyncDao()
+        dao.upsertBook(
+            BookEntity(
+                bookHash = "book-race",
+                title = "Original Title",
+                addedAtEpochMs = 1_000L,
+                updatedAtEpochMs = 2_000L,
+                needsSync = true
+            )
+        )
+
+        val adapter = object : SyncAdapter {
+            override suspend fun fetchRemoteBundle(gistId: String, token: String) =
+                Result.success<SyncBundlePayload?>(null)
+
+            override suspend fun pushRemoteBundle(
+                gistId: String,
+                token: String,
+                bundle: SyncBundlePayload
+            ): Result<Unit> {
+                // Simulate a user editing the book while the HTTPS PATCH is in flight
+                dao.upsertBook(
+                    dao.getBookByHash("book-race")!!.copy(
+                        title = "Edited Mid-Push",
+                        updatedAtEpochMs = 9_999L,
+                        needsSync = true
+                    )
+                )
+                return Result.success(Unit)
+            }
+        }
+
+        val engine = SyncEngine(
+            libraryDao = dao,
+            adapter = adapter,
+            prefsStore = FakeSyncStateStore(),
+            localDeviceId = "pixel-11-pro",
+            localDeviceLabel = "Google Pixel 11 Pro"
+        )
+
+        val res = engine.syncNow()
+        assertTrue(res is SyncResult.Success)
+        val after = dao.getBookByHash("book-race")!!
+        assertEquals("Edited Mid-Push", after.title)
+        assertTrue(after.needsSync)
+    }
+
     private class FakeSyncDao : LibraryDao {
         private val books = LinkedHashMap<String, BookEntity>()
         private val positions = LinkedHashMap<String, ReadingPositionEntity>()

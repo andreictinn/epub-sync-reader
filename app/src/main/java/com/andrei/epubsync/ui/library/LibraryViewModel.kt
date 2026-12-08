@@ -275,8 +275,11 @@ class LibraryViewModel(
 
     private fun startupNormalizeAndAutoScan() {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                normalizeExistingBooksInPlace()
+            if (prefs.getInt("metadata_norm_migration_version", 0) < 1) {
+                withContext(Dispatchers.IO) {
+                    normalizeExistingBooksInPlace()
+                }
+                prefs.edit().putInt("metadata_norm_migration_version", 1).apply()
             }
             if (LibraryScanner.hasAllFilesAccess()) {
                 rescanLibrary()
@@ -557,10 +560,12 @@ class LibraryViewModel(
                     }
                 }
                 addTombstoneBookHashes(hashes)
-                libraryDao.softDeleteAnnotationsForBooks(hashes, nowMs)
-                libraryDao.deletePositionsByHashes(hashes)
-                libraryDao.deleteCachedFingerprintsByHashes(hashes)
-                libraryDao.deleteBooksByHashes(hashes)
+                hashes.chunked(500).forEach { chunk ->
+                    libraryDao.softDeleteAnnotationsForBooks(chunk, nowMs)
+                    libraryDao.deletePositionsByHashes(chunk)
+                    libraryDao.deleteCachedFingerprintsByHashes(chunk)
+                    libraryDao.deleteBooksByHashes(chunk)
+                }
             }
 
             DiagnosticsLogger.log(

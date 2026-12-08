@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -21,13 +22,15 @@ class GitHubGistSyncAdapter(
     private val json: Json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
-        prettyPrint = true
+        prettyPrint = false
     }
 ) : SyncAdapter {
 
     companion object {
         const val GIST_FILENAME = "epub_sync_bundle.json"
         private const val TAG = "GitHubGistSync"
+        private const val CONNECT_TIMEOUT_MS = 10_000
+        private const val READ_TIMEOUT_MS = 20_000
     }
 
     override suspend fun fetchRemoteBundle(
@@ -40,11 +43,12 @@ class GitHubGistSyncAdapter(
             return@withContext Result.failure(IllegalArgumentException("Gist ID or token is blank"))
         }
 
+        var conn: HttpURLConnection? = null
         return@withContext try {
-            val conn = (URL("https://api.github.com/gists/$cleanId").openConnection() as HttpURLConnection).apply {
+            conn = (URL("https://api.github.com/gists/$cleanId").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 6_000
-                readTimeout = 8_000
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("Authorization", "Bearer $cleanToken")
                 setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
@@ -65,7 +69,14 @@ class GitHubGistSyncAdapter(
             val root = json.parseToJsonElement(rawResponse).jsonObject
             val filesObj = root["files"]?.jsonObject
             val fileObj = filesObj?.get(GIST_FILENAME)?.jsonObject
-            val content = fileObj?.get("content")?.jsonPrimitive?.content
+            val isTruncated = fileObj?.get("truncated")?.jsonPrimitive?.booleanOrNull == true
+            val rawUrl = fileObj?.get("raw_url")?.jsonPrimitive?.content
+            val content = if (isTruncated && !rawUrl.isNullOrBlank()) {
+                DiagnosticsLogger.log("INFO", TAG, "Gist payload truncated (>1 MB); fetching full raw_url")
+                fetchRawUrl(rawUrl, cleanToken)
+            } else {
+                fileObj?.get("content")?.jsonPrimitive?.content
+            }
 
             if (content.isNullOrBlank()) {
                 DiagnosticsLogger.log("INFO", TAG, "Remote Gist has no $GIST_FILENAME yet; will initialize on push")
@@ -82,6 +93,28 @@ class GitHubGistSyncAdapter(
         } catch (e: Exception) {
             DiagnosticsLogger.log("ERROR", TAG, "Fetch failed: ${e.message}")
             Result.failure(e)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun fetchRawUrl(rawUrl: String, token: String): String {
+        var rawConn: HttpURLConnection? = null
+        return try {
+            rawConn = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("User-Agent", "epub-sync-reader-android")
+            }
+            val code = rawConn.responseCode
+            if (code !in 200..299) {
+                throw IllegalStateException("GitHub Gist raw_url GET failed (HTTP $code)")
+            }
+            BufferedReader(InputStreamReader(rawConn.inputStream)).use { it.readText() }
+        } finally {
+            rawConn?.disconnect()
         }
     }
 
@@ -96,6 +129,7 @@ class GitHubGistSyncAdapter(
             return@withContext Result.failure(IllegalArgumentException("Gist ID or token is blank"))
         }
 
+        var conn: HttpURLConnection? = null
         return@withContext try {
             val encodedBundle = json.encodeToString(bundle)
             val patchBody = buildJsonObject {
@@ -107,12 +141,12 @@ class GitHubGistSyncAdapter(
                 }
             }.toString()
 
-            val conn = (URL("https://api.github.com/gists/$cleanId").openConnection() as HttpURLConnection).apply {
+            conn = (URL("https://api.github.com/gists/$cleanId").openConnection() as HttpURLConnection).apply {
                 // HttpURLConnection in older JVMs blocks "PATCH" directly unless X-HTTP-Method-Override or POST/PATCH;
                 // Android's OkHttp-backed HttpURLConnection natively supports "PATCH".
                 requestMethod = "PATCH"
-                connectTimeout = 6_000
-                readTimeout = 8_000
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
                 doOutput = true
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("Authorization", "Bearer $cleanToken")
@@ -143,6 +177,8 @@ class GitHubGistSyncAdapter(
         } catch (e: Exception) {
             DiagnosticsLogger.log("ERROR", TAG, "Push failed: ${e.message}")
             Result.failure(e)
+        } finally {
+            conn?.disconnect()
         }
     }
 }

@@ -1,12 +1,15 @@
 package com.andrei.epubsync
 
+import com.andrei.epubsync.reader.BookCompletionDetector
 import com.andrei.epubsync.reader.BookPageIndex
 import com.andrei.epubsync.reader.PagePositionRef
 import com.andrei.epubsync.reader.ReaderFooterMode
 import com.andrei.epubsync.reader.formatChapterPagesRemaining
 import com.andrei.epubsync.reader.formatFooterStats
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BookPageIndexUnitTest {
@@ -78,5 +81,92 @@ class BookPageIndexUnitTest {
         assertEquals("Last p. in ch.", formatChapterPagesRemaining(0))
         assertEquals("1 p. left in ch.", formatChapterPagesRemaining(1))
         assertEquals("6 p. left in ch.", formatChapterPagesRemaining(6))
+    }
+
+    @Test
+    fun `BookCompletionDetector handles scroll-mode penultimate page, back matter on exit, and suppresses finished or scrubbing`() {
+        // Mid-book: neither pill nor exit prompt
+        assertFalse(
+            BookCompletionDetector.shouldShowFinishPill(
+                isFinished = false,
+                isScrubbing = false,
+                currentPage = 150,
+                totalPages = 300,
+                progression = 0.50,
+                isOnLastSpineItem = false
+            )
+        )
+        assertFalse(
+            BookCompletionDetector.shouldPromptOnExit(
+                isFinished = false,
+                currentPage = 150,
+                totalPages = 300,
+                progression = 0.50,
+                isOnLastSpineItem = false
+            )
+        )
+
+        // Scroll mode: top of viewport on totalPages - 1 still shows pill & prompts on exit
+        assertTrue(
+            BookCompletionDetector.shouldShowFinishPill(
+                isFinished = false,
+                isScrubbing = false,
+                currentPage = 299,
+                totalPages = 300,
+                progression = 0.97,
+                isOnLastSpineItem = true
+            )
+        )
+        assertTrue(
+            BookCompletionDetector.shouldPromptOnExit(
+                isFinished = false,
+                currentPage = 299,
+                totalPages = 300,
+                progression = 0.97,
+                isOnLastSpineItem = true
+            )
+        )
+
+        // Back matter: exiting at 95% prompts even if still a few pages before acknowledgments end
+        assertFalse(
+            BookCompletionDetector.shouldShowFinishPill(
+                isFinished = false,
+                isScrubbing = false,
+                currentPage = 285,
+                totalPages = 300,
+                progression = 0.95,
+                isOnLastSpineItem = false
+            )
+        )
+        assertTrue(
+            BookCompletionDetector.shouldPromptOnExit(
+                isFinished = false,
+                currentPage = 285,
+                totalPages = 300,
+                progression = 0.95,
+                isOnLastSpineItem = false
+            )
+        )
+
+        // Suppressed while scrubbing slider or when already finished
+        assertFalse(
+            BookCompletionDetector.shouldShowFinishPill(
+                isFinished = false,
+                isScrubbing = true,
+                currentPage = 300,
+                totalPages = 300,
+                progression = 1.0,
+                isOnLastSpineItem = true
+            )
+        )
+        assertFalse(
+            BookCompletionDetector.shouldPromptOnExit(
+                isFinished = true,
+                currentPage = 300,
+                totalPages = 300,
+                progression = 1.0,
+                isOnLastSpineItem = true
+            )
+        )
     }
 }

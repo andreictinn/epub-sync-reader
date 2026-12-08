@@ -32,6 +32,7 @@ class SyncEngine(
 ) {
     private val tag = "SyncEngine"
     private val syncMutex = Mutex()
+    private val sqlInChunkSize = 500
 
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
@@ -86,9 +87,11 @@ class SyncEngine(
                 prefsStore.addTombstoneBookHashes(remoteTombstones)
             }
             if (allTombstones.isNotEmpty()) {
-                val tombstoneList = allTombstones.toList()
-                libraryDao.deleteBooksByHashes(tombstoneList)
-                libraryDao.deletePositionsByHashes(tombstoneList)
+                allTombstones.toList().chunked(sqlInChunkSize).forEach { chunk ->
+                    libraryDao.softDeleteAnnotationsForBooks(chunk, now)
+                    libraryDao.deleteBooksByHashes(chunk)
+                    libraryDao.deletePositionsByHashes(chunk)
+                }
             }
 
             var pulledBooks = 0
@@ -382,6 +385,11 @@ class SyncEngine(
                     deletedBookHashes = allTombstones.sorted()
                 )
 
+                val pushedBookUpdatedAt = filteredBooks.associate { it.bookHash to it.updatedAtEpochMs }
+                val pushedPosUpdatedAt = filteredPositions.associate { it.bookHash to it.updatedAtEpochMs }
+                val pushedAnnUpdatedAt = filteredAnnotations.associate { it.annotationId to it.updatedAtEpochMs }
+                val pushedSessionIds = allSessions.filter { it.needsSync }.map { it.sessionId }
+
                 val pushRes = adapter.pushRemoteBundle(cfg.gistId, cfg.githubToken, mergedBundle)
                 if (pushRes.isFailure) {
                     val msg = pushRes.exceptionOrNull()?.message ?: "Failed pushing Gist bundle"
@@ -390,21 +398,33 @@ class SyncEngine(
                 }
 
                 pushed = true
-                if (filteredBooks.isNotEmpty()) {
-                    libraryDao.markBooksSynced(filteredBooks.map { it.bookHash })
+                // Only clear needsSync for records that were not modified again while the push was in flight
+                val booksToMarkSynced = libraryDao.getPendingSyncBooks()
+                    .filter { b ->
+                        val pushedAt = pushedBookUpdatedAt[b.bookHash]
+                        pushedAt != null && b.updatedAtEpochMs <= pushedAt
+                    }
+                    .map { it.bookHash }
+                booksToMarkSynced.chunked(sqlInChunkSize).forEach { chunk ->
+                    libraryDao.markBooksSynced(chunk)
                 }
-                for (p in filteredPositions) {
-                    if (p.needsSync) {
+                for (p in libraryDao.getPendingSyncPositions()) {
+                    val pushedAt = pushedPosUpdatedAt[p.bookHash]
+                    if (pushedAt != null && p.updatedAtEpochMs <= pushedAt) {
                         libraryDao.upsertPosition(p.copy(needsSync = false, lastSyncedAtEpochMs = now))
                     }
                 }
-                val dirtySessionIds = allSessions.filter { it.needsSync }.map { it.sessionId }
-                if (dirtySessionIds.isNotEmpty()) {
-                    libraryDao.markSessionsSynced(dirtySessionIds)
+                pushedSessionIds.chunked(sqlInChunkSize).forEach { chunk ->
+                    libraryDao.markSessionsSynced(chunk)
                 }
-                val dirtyAnnIds = filteredAnnotations.filter { it.needsSync }.map { it.annotationId }
-                if (dirtyAnnIds.isNotEmpty()) {
-                    libraryDao.markAnnotationsSynced(dirtyAnnIds)
+                val annsToMarkSynced = libraryDao.getAllAnnotations()
+                    .filter { a ->
+                        a.needsSync &&
+                            pushedAnnUpdatedAt[a.annotationId]?.let { pushedAt -> a.updatedAtEpochMs <= pushedAt } == true
+                    }
+                    .map { it.annotationId }
+                annsToMarkSynced.chunked(sqlInChunkSize).forEach { chunk ->
+                    libraryDao.markAnnotationsSynced(chunk)
                 }
             }
 

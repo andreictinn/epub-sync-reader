@@ -191,6 +191,7 @@ private fun EpubSyncApp(container: AppContainer) {
                 libraryDao = container.database.libraryDao(),
                 positionRepo = container.positionRepository,
                 paceTracker = container.paceTracker,
+                appScope = container.appScope,
                 readerLevel = gamificationSnapshot.profile.level,
                 gamificationEnabled = gamificationPrefs.gamificationEnabled,
                 onRequestBackgroundSync = { container.triggerBackgroundSync() },
@@ -209,6 +210,9 @@ private fun EpubSyncApp(container: AppContainer) {
             val yearlyGroups = remember(allBooks) {
                 InsightsEngine.groupFinishedBooksByYear(allBooks)
             }
+            val tasteProfile = remember(allBooks) {
+                InsightsEngine.computeTasteProfile(allBooks)
+            }
 
             InsightsScreen(
                 books = allBooks,
@@ -216,6 +220,7 @@ private fun EpubSyncApp(container: AppContainer) {
                 metrics = metrics,
                 genreStats = genreStats,
                 yearlyGroups = yearlyGroups,
+                tasteProfile = tasteProfile,
                 gamification = gamificationSnapshot,
                 gamificationPrefs = gamificationPrefs,
                 onToggleGamification = { enabled ->

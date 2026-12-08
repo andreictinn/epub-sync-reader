@@ -4,7 +4,9 @@ import com.andrei.epubsync.analytics.InsightsEngine
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.ReadingSessionEntity
 import com.andrei.epubsync.data.model.BookGenres
+import com.andrei.epubsync.data.model.BookRatingTags
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
@@ -156,7 +158,95 @@ class InsightsEngineUnitTest {
         assertEquals(1.0f, stats[0].shareFraction, 0.001f)
 
         val csv = InsightsEngine.buildSessionsCsv(books, sessions)
-        assertTrue(csv.lines().first().contains(",genres,"))
+        assertTrue(csv.lines().first().contains(",genres,rating,is_dnf,rating_tags,"))
         assertTrue(csv.contains("Sci-Fi; Classics"))
+    }
+
+    @Test
+    fun `computeTasteProfile aggregates star distribution, positive vs friction tags, top genres, authors, and DNF rate`() {
+        val books = listOf(
+            BookEntity(
+                bookHash = "b1",
+                title = "Dune",
+                author = "Frank Herbert",
+                isFinished = true,
+                finishedYear = 2025,
+                genresJson = BookGenres.encodeGenres(listOf("Sci-Fi", "Classics")),
+                rating = 5,
+                ratedAtEpochMs = 2_000L,
+                ratingTagsJson = BookRatingTags.encodeTags(listOf("Rich worldbuilding", "Page-turner")),
+                addedAtEpochMs = 1_000L
+            ),
+            BookEntity(
+                bookHash = "b2",
+                title = "Dune Messiah",
+                author = "Frank Herbert",
+                isFinished = true,
+                finishedYear = 2026,
+                genresJson = BookGenres.encodeGenres(listOf("Sci-Fi")),
+                rating = 4,
+                ratedAtEpochMs = 3_000L,
+                ratingTagsJson = BookRatingTags.encodeTags(listOf("Rich worldbuilding", "Thought-provoking")),
+                addedAtEpochMs = 1_000L
+            ),
+            BookEntity(
+                bookHash = "b3",
+                title = "Unfinished Slog",
+                author = "Slow Writer",
+                isFinished = false,
+                isDnf = true,
+                dnfAtEpochMs = 4_000L,
+                genresJson = BookGenres.encodeGenres(listOf("Fantasy")),
+                rating = 2,
+                ratedAtEpochMs = 4_000L,
+                ratingTagsJson = BookRatingTags.encodeTags(listOf("Slow pace", "Not my vibe")),
+                addedAtEpochMs = 1_000L
+            ),
+            BookEntity(
+                bookHash = "b4",
+                title = "Unrated Finished Book",
+                author = "Unknown",
+                isFinished = true,
+                finishedYear = 2026,
+                genresJson = BookGenres.encodeGenres(listOf("Fantasy")),
+                addedAtEpochMs = 1_000L
+            )
+        )
+
+        val taste = InsightsEngine.computeTasteProfile(books)
+        assertTrue(taste.hasAnySignal)
+        assertEquals(3, taste.ratedCount)
+        assertEquals(11.0 / 3.0, taste.averageRating!!, 0.001)
+        assertEquals(2, taste.favoritesCount)
+        assertEquals(1, taste.fiveStarCount)
+        assertEquals(3, taste.finishedCount)
+        assertEquals(1, taste.dnfCount)
+        assertEquals(1, taste.unratedFinishedCount)
+        assertEquals(0.75f, taste.completionRate!!, 0.001f)
+
+        // Histogram is ordered 5 down to 1
+        assertEquals(listOf(5, 4, 3, 2, 1), taste.ratingDistribution.map { it.stars })
+        assertEquals(1, taste.ratingDistribution.first { it.stars == 5 }.count)
+        assertEquals(0, taste.ratingDistribution.first { it.stars == 3 }.count)
+
+        // Positive vs friction tags separated and counted accurately
+        assertEquals("Rich worldbuilding", taste.topPositiveTags.first().tag)
+        assertEquals(2, taste.topPositiveTags.first().count)
+        assertEquals(4.5, taste.topPositiveTags.first().averageRating!!, 0.001)
+        assertEquals(2, taste.topFrictionTags.size)
+        assertTrue(taste.topFrictionTags.all { it.dnfCount == 1 })
+
+        // Top genres & authors
+        assertEquals("Classics", taste.topRatedGenres[0].genre)
+        assertEquals(5.0, taste.topRatedGenres[0].averageRating!!, 0.001)
+        assertEquals("Sci-Fi", taste.topRatedGenres[1].genre)
+        assertEquals(4.5, taste.topRatedGenres[1].averageRating!!, 0.001)
+        assertEquals("Frank Herbert", taste.topRatedAuthors[0].author)
+        assertEquals(4.5, taste.topRatedAuthors[0].averageRating, 0.001)
+        assertEquals(2, taste.topRatedAuthors[0].ratedCount)
+
+        // DNF list
+        assertEquals(listOf("b3"), taste.dnfBooks.map { it.bookHash })
+        assertFalse(taste.topRatedAuthors.any { it.author.equals("Unknown", ignoreCase = true) })
     }
 }

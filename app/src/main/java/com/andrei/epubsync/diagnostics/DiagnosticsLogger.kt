@@ -9,8 +9,10 @@ import java.io.File
 import java.time.Instant
 import java.util.ArrayDeque
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 data class LogEntry(
+    val id: Long,
     val timestampIso: String,
     val level: String,
     val tag: String,
@@ -21,6 +23,8 @@ object DiagnosticsLogger {
     private const val MAX_ENTRIES = 300
     private const val MAX_FILE_BYTES = 256 * 1024L
     private const val LOG_FILE_NAME = "diagnostics.log"
+
+    private val nextId = AtomicLong(1L)
 
     private val buffer = ArrayDeque<LogEntry>(MAX_ENTRIES)
     private val _entries = MutableStateFlow<List<LogEntry>>(emptyList())
@@ -55,6 +59,7 @@ object DiagnosticsLogger {
     @Synchronized
     fun log(level: String, tag: String, message: String) {
         val entry = LogEntry(
+            id = nextId.getAndIncrement(),
             timestampIso = Instant.now().toString(),
             level = level,
             tag = tag,
@@ -84,6 +89,7 @@ object DiagnosticsLogger {
         val colonIdx = line.indexOf(": ", startIndex = levelEnd + 2)
         if (colonIdx <= levelEnd + 2) return null
         return LogEntry(
+            id = nextId.getAndIncrement(),
             timestampIso = line.substring(0, levelStart),
             level = line.substring(levelStart + 2, levelEnd),
             tag = line.substring(levelEnd + 2, colonIdx),

@@ -72,6 +72,7 @@ import com.andrei.epubsync.analytics.GenreMasteryItem
 import com.andrei.epubsync.analytics.GenreStat
 import com.andrei.epubsync.analytics.InsightsEngine
 import com.andrei.epubsync.analytics.ReadingSummaryMetrics
+import com.andrei.epubsync.analytics.TasteProfileMetrics
 import com.andrei.epubsync.analytics.TieredAchievement
 import com.andrei.epubsync.analytics.YearlyReadGroup
 import com.andrei.epubsync.data.db.BookEntity
@@ -111,6 +112,7 @@ fun InsightsScreen(
     metrics: ReadingSummaryMetrics,
     genreStats: List<GenreStat>,
     yearlyGroups: List<YearlyReadGroup>,
+    tasteProfile: TasteProfileMetrics,
     gamification: GamificationSnapshot,
     gamificationPrefs: GamificationPrefsState,
     onToggleGamification: (Boolean) -> Unit,
@@ -317,6 +319,11 @@ fun InsightsScreen(
                         }
                     }
 
+                    // Taste & Ratings Profile Card
+                    item {
+                        TasteProfileCard(taste = tasteProfile)
+                    }
+
                     // Font Speed Experiment Card
                     item {
                         FontSpeedExperimentCard(metrics = metrics)
@@ -513,8 +520,9 @@ fun InsightsScreen(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
+                                                val ratingSuffix = b.rating?.let { " · ${it}★" } ?: ""
                                                 Text(
-                                                    text = "• ${b.title}" + (b.author?.let { " — $it" } ?: ""),
+                                                    text = "• ${b.title}" + (b.author?.let { " — $it" } ?: "") + ratingSuffix,
                                                     style = MaterialTheme.typography.bodySmall,
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis
@@ -545,6 +553,17 @@ fun InsightsScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    // DNF Log (if any books marked Did Not Finish)
+                    if (tasteProfile.dnfBooks.isNotEmpty()) {
+                        item {
+                            Spacer(Modifier.height(4.dp))
+                            DnfLogCard(
+                                dnfBooks = tasteProfile.dnfBooks,
+                                onEditBook = { editingBookSnapshot = it }
+                            )
                         }
                     }
                 }

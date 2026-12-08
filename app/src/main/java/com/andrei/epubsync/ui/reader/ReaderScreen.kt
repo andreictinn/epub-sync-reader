@@ -4,6 +4,7 @@ import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material3.Button
@@ -89,6 +91,7 @@ import com.andrei.epubsync.data.db.ReadingSessionEntity
 import com.andrei.epubsync.data.model.BookRatingTags
 import com.andrei.epubsync.diagnostics.DiagnosticsLogger
 import com.andrei.epubsync.ui.library.QuickRateSheet
+import com.andrei.epubsync.reader.BookCompletionDetector
 import com.andrei.epubsync.reader.BookPageIndex
 import com.andrei.epubsync.reader.ReaderFontChoice
 import com.andrei.epubsync.reader.ReaderPositionRepository
@@ -99,6 +102,7 @@ import com.andrei.epubsync.reader.ReadingLayoutMode
 import com.andrei.epubsync.reader.formatChapterPagesRemaining
 import com.andrei.epubsync.reader.formatFooterStats
 import com.andrei.epubsync.reader.formatVerboseMinutesRemaining
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -189,6 +193,7 @@ fun ReaderScreen(
     libraryDao: LibraryDao,
     positionRepo: ReaderPositionRepository,
     paceTracker: ReadingPaceTracker,
+    appScope: CoroutineScope,
     readerLevel: Int = 1,
     gamificationEnabled: Boolean = true,
     onRequestBackgroundSync: () -> Unit = {},
@@ -206,7 +211,7 @@ fun ReaderScreen(
     var showTocSheet by remember { mutableStateOf(false) }
     var showAnnotationsSheet by remember { mutableStateOf(false) }
     var showEndOfBookRateSheet by remember(book.bookHash) { mutableStateOf(false) }
-    var hasPromptedEndOfBook by remember(book.bookHash) { mutableStateOf(false) }
+    var exitAfterRateSheet by remember(book.bookHash) { mutableStateOf(false) }
     var statusToast by remember { mutableStateOf<String?>(null) }
 
     var publication by remember { mutableStateOf<Publication?>(null) }
@@ -335,14 +340,20 @@ fun ReaderScreen(
         }
     }
 
-    fun flushBookmarkAndEndSession(triggerRemoteSync: Boolean = false) {
+    fun flushBookmarkAndEndSession(
+        triggerRemoteSync: Boolean = false,
+        refreshBookSessions: Boolean = false
+    ) {
         val loc = currentLocator
-        scope.launch {
+        appScope.launch {
             if (loc != null) {
                 positionRepo.savePosition(book.bookHash, loc, markDirtyForSync = true)
             }
             paceTracker.finishAndPersistSession()
-            bookSessions = libraryDao.getSessionsForBook(book.bookHash)
+            if (refreshBookSessions) {
+                val updated = libraryDao.getSessionsForBook(book.bookHash)
+                scope.launch { bookSessions = updated }
+            }
             if (triggerRemoteSync) {
                 onRequestBackgroundSync()
             }
@@ -451,7 +462,7 @@ fun ReaderScreen(
                     }
                 }
                 Lifecycle.Event.ON_STOP -> {
-                    flushBookmarkAndEndSession(triggerRemoteSync = true)
+                    flushBookmarkAndEndSession(triggerRemoteSync = true, refreshBookSessions = true)
                 }
                 else -> Unit
             }
@@ -581,25 +592,72 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(
+    val lastSpineHrefClean = remember(publication) {
+        val order = publication?.readingOrder.orEmpty()
+        if (order.size > 1) {
+            BookPageIndex.normalizeHref(order.last().href.toString())
+        } else {
+            null
+        }
+    }
+    val isOnLastSpineItem = remember(activeHrefClean, lastSpineHrefClean) {
+        activeHrefClean != null && lastSpineHrefClean != null && (
+            activeHrefClean == lastSpineHrefClean ||
+                activeHrefClean.endsWith(lastSpineHrefClean) ||
+                lastSpineHrefClean.endsWith(activeHrefClean)
+            )
+    }
+    val showFinishPill = remember(
         publication,
+        book.isFinished,
+        isScrubbingSlider,
         currentPage,
         pageIndex.totalPages,
         progression,
-        isScrubbingSlider,
-        book.isFinished,
-        book.rating
+        isOnLastSpineItem
     ) {
-        if (publication == null || isScrubbingSlider || hasPromptedEndOfBook) return@LaunchedEffect
-        if (book.isFinished || book.rating != null) return@LaunchedEffect
-        val reachedLastPage = if (pageIndex.isAvailable) {
-            pageIndex.totalPages > 1 && currentPage != null && currentPage >= pageIndex.totalPages
-        } else {
-            progression >= 0.995
-        }
-        if (reachedLastPage) {
-            hasPromptedEndOfBook = true
+        publication != null && BookCompletionDetector.shouldShowFinishPill(
+            isFinished = book.isFinished,
+            isScrubbing = isScrubbingSlider,
+            currentPage = currentPage,
+            totalPages = pageIndex.totalPages,
+            progression = progression,
+            isOnLastSpineItem = isOnLastSpineItem
+        )
+    }
+
+    fun requestExitReader() {
+        val shouldPrompt = publication != null && BookCompletionDetector.shouldPromptOnExit(
+            isFinished = book.isFinished,
+            currentPage = currentPage,
+            totalPages = pageIndex.totalPages,
+            progression = progression,
+            isOnLastSpineItem = isOnLastSpineItem
+        )
+        if (shouldPrompt) {
+            showChrome = false
+            exitAfterRateSheet = true
             showEndOfBookRateSheet = true
+        } else {
+            flushBookmarkAndEndSession(triggerRemoteSync = true)
+            onBack()
+        }
+    }
+
+    BackHandler {
+        when {
+            showEndOfBookRateSheet -> {
+                showEndOfBookRateSheet = false
+                if (exitAfterRateSheet) {
+                    exitAfterRateSheet = false
+                    flushBookmarkAndEndSession(triggerRemoteSync = true)
+                    onBack()
+                }
+            }
+            showTocSheet -> showTocSheet = false
+            showAnnotationsSheet -> showAnnotationsSheet = false
+            showChrome -> showChrome = false
+            else -> requestExitReader()
         }
     }
 
@@ -689,7 +747,7 @@ fun ReaderScreen(
                                     }
                                 })
 
-                                lifecycleOwner.lifecycleScope.launch {
+                                fragment.lifecycleScope.launch {
                                     fragment.currentLocator.collect { loc ->
                                         currentLocator = loc
                                         val updated = loc.locations.totalProgression
@@ -749,6 +807,43 @@ fun ReaderScreen(
                         )
                     }
                 }
+
+                // Non-blocking completion pill on the final stretch of the book
+                AnimatedVisibility(
+                    visible = showFinishPill && !showChrome && !showEndOfBookRateSheet,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(end = 16.dp, bottom = if (prefsState.distractionFreeMode) 16.dp else 34.dp)
+                ) {
+                    Surface(
+                        onClick = {
+                            exitAfterRateSheet = false
+                            showEndOfBookRateSheet = true
+                        },
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        shadowElevation = 4.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                modifier = Modifier.height(16.dp)
+                            )
+                            Text(
+                                text = "Finish & Rate",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = ComposeFontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -767,10 +862,7 @@ fun ReaderScreen(
                 },
                 navigationIcon = {
                     OutlinedButton(
-                        onClick = {
-                            flushBookmarkAndEndSession(triggerRemoteSync = true)
-                            onBack()
-                        },
+                        onClick = { requestExitReader() },
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = prefsState.theme.chromeFgColor
                         ),
@@ -878,6 +970,18 @@ fun ReaderScreen(
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (!book.isFinished) {
+                                OutlinedButton(
+                                    onClick = {
+                                        showChrome = false
+                                        exitAfterRateSheet = false
+                                        showEndOfBookRateSheet = true
+                                    },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = prefsState.theme.chromeFgColor
+                                    )
+                                ) { Text("Finish") }
+                            }
                             OutlinedButton(
                                 onClick = {
                                     applyPrefs(
@@ -1238,21 +1342,37 @@ fun ReaderScreen(
         }
 
         if (showEndOfBookRateSheet) {
+            val shouldExitAfter = exitAfterRateSheet
             QuickRateSheet(
                 book = book,
-                headline = "You reached the end!",
+                headline = "Finished this book?",
                 primaryActionLabel = "Finish & Save",
-                skipActionLabel = "Not Yet",
-                onDismiss = { showEndOfBookRateSheet = false },
-                onSkip = { showEndOfBookRateSheet = false },
+                skipActionLabel = if (shouldExitAfter) "Not Yet — Leave" else "Not Yet",
+                onDismiss = {
+                    showEndOfBookRateSheet = false
+                    exitAfterRateSheet = false
+                    if (shouldExitAfter) {
+                        flushBookmarkAndEndSession(triggerRemoteSync = true)
+                        onBack()
+                    }
+                },
+                onSkip = {
+                    showEndOfBookRateSheet = false
+                    exitAfterRateSheet = false
+                    if (shouldExitAfter) {
+                        flushBookmarkAndEndSession(triggerRemoteSync = true)
+                        onBack()
+                    }
+                },
                 onSave = { selectedRating, selectedTags ->
                     showEndOfBookRateSheet = false
-                    scope.launch {
+                    exitAfterRateSheet = false
+                    val normalizedRating = BookRatingTags.normalizeRating(selectedRating)
+                    appScope.launch {
                         val nowMs = System.currentTimeMillis()
                         val yearNow = java.time.Instant.ofEpochMilli(nowMs)
                             .atZone(java.time.ZoneId.systemDefault())
                             .year
-                        val normalizedRating = BookRatingTags.normalizeRating(selectedRating)
                         libraryDao.updateBookRatingAndFinish(
                             bookHash = book.bookHash,
                             isFinished = true,
@@ -1263,12 +1383,25 @@ fun ReaderScreen(
                             ratingTagsJson = BookRatingTags.encodeTags(selectedTags),
                             updatedAtEpochMs = nowMs
                         )
-                        statusToast = if (normalizedRating != null) {
-                            "Marked finished • Rated $normalizedRating★"
+                        if (shouldExitAfter) {
+                            val loc = currentLocator
+                            if (loc != null) {
+                                positionRepo.savePosition(book.bookHash, loc, markDirtyForSync = true)
+                            }
+                            paceTracker.finishAndPersistSession()
                         } else {
-                            "Marked finished ($yearNow)"
+                            scope.launch {
+                                statusToast = if (normalizedRating != null) {
+                                    "Marked finished • Rated $normalizedRating★"
+                                } else {
+                                    "Marked finished ($yearNow)"
+                                }
+                            }
                         }
                         onRequestBackgroundSync()
+                    }
+                    if (shouldExitAfter) {
+                        onBack()
                     }
                 }
             )

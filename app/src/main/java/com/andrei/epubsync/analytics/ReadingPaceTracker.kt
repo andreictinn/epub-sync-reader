@@ -163,8 +163,11 @@ class ReadingPaceTracker(
         val remainingFraction = (1.0 - currentProgression).coerceIn(0.0, 1.0)
 
         // 1. Cross-book WPM model (works from page 1 of any book once you have >= 30s of reading history!)
-        val wordBearingSessions = allSessions.filter {
-            (it.estimatedWordsRead ?: 0) in 10..25_000 && it.activeDurationMs >= 15_000L
+        val wordBearingSessions = allSessions.filter { s ->
+            val words = s.estimatedWordsRead ?: 0
+            if (words < 10 || s.activeDurationMs < 15_000L) return@filter false
+            val sessionWpm = words / (s.activeDurationMs / 60_000.0)
+            sessionWpm in 50.0..1200.0
         }
         val globalWordMs = wordBearingSessions.sumOf { it.activeDurationMs }
         val globalWords = wordBearingSessions.sumOf { it.estimatedWordsRead ?: 0 }

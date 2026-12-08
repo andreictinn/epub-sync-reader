@@ -193,3 +193,46 @@ fun formatChapterPagesRemaining(pagesLeft: Int): String =
         1 -> "1 p. left in ch."
         else -> "$pagesLeft p. left in ch."
     }
+
+object BookCompletionDetector {
+    const val PILL_PROGRESSION_THRESHOLD = 0.98
+    const val EXIT_PROMPT_PROGRESSION_THRESHOLD = 0.95
+    const val LAST_SPINE_EXIT_THRESHOLD = 0.90
+
+    /**
+     * True when the reader is on the final stretch of the book where a subtle,
+     * non-blocking "Finish & Rate" pill should appear without interrupting reading.
+     */
+    fun shouldShowFinishPill(
+        isFinished: Boolean,
+        isScrubbing: Boolean,
+        currentPage: Int?,
+        totalPages: Int,
+        progression: Double,
+        isOnLastSpineItem: Boolean
+    ): Boolean {
+        if (isFinished || isScrubbing) return false
+        if (progression >= PILL_PROGRESSION_THRESHOLD) return true
+        if (totalPages > 1 && currentPage != null && currentPage >= totalPages - 1) return true
+        if (isOnLastSpineItem && progression >= EXIT_PROMPT_PROGRESSION_THRESHOLD) return true
+        return false
+    }
+
+    /**
+     * True when exiting the reader should ask "Finished this book?" before closing
+     * (handles Scroll mode top-of-viewport offset and EPUB back-matter like previews/acknowledgments).
+     */
+    fun shouldPromptOnExit(
+        isFinished: Boolean,
+        currentPage: Int?,
+        totalPages: Int,
+        progression: Double,
+        isOnLastSpineItem: Boolean
+    ): Boolean {
+        if (isFinished) return false
+        if (progression >= EXIT_PROMPT_PROGRESSION_THRESHOLD) return true
+        if (totalPages > 1 && currentPage != null && currentPage >= totalPages - 1) return true
+        if (isOnLastSpineItem && progression >= LAST_SPINE_EXIT_THRESHOLD) return true
+        return false
+    }
+}

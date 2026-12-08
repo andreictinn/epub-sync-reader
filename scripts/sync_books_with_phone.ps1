@@ -22,7 +22,7 @@ Get-ChildItem -LiteralPath $localDir -Filter "*.epub" -File | ForEach-Object {
     $localByHash[$h] = $_.FullName
 }
 
-$remoteHashLines = & $adb shell "find '$remoteBooksDir' -iname '*.epub' -exec sha256sum {} + 2>/dev/null"
+$remoteHashLines = & $adb shell "find '$remoteBooksDir' -not -path '*/.trash/*' -not -path '*/.trash' -iname '*.epub' -exec sha256sum {} + 2>/dev/null"
 $remoteByHash = @{}
 foreach ($line in $remoteHashLines) {
     $trimmed = $line.Trim()

@@ -2,7 +2,9 @@ package com.andrei.epubsync.analytics
 
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.ReadingSessionEntity
+import com.andrei.epubsync.data.model.BookRatingTags
 import com.andrei.epubsync.data.model.genreList
+import com.andrei.epubsync.data.model.ratingTagList
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -54,6 +56,57 @@ data class AchievementItem(
     val unlocked: Boolean,
     val progressLabel: String
 )
+
+data class RatingBucket(
+    val stars: Int,
+    val count: Int,
+    val shareFraction: Float
+)
+
+data class TagSignalStat(
+    val tag: String,
+    val isPositive: Boolean,
+    val count: Int,
+    val averageRating: Double?,
+    val dnfCount: Int
+)
+
+data class GenreTasteStat(
+    val genre: String,
+    val ratedCount: Int,
+    val averageRating: Double?,
+    val finishedCount: Int,
+    val dnfCount: Int,
+    val completionRate: Float?
+)
+
+data class AuthorTasteStat(
+    val author: String,
+    val ratedCount: Int,
+    val averageRating: Double,
+    val finishedCount: Int,
+    val dnfCount: Int
+)
+
+data class TasteProfileMetrics(
+    val ratedCount: Int,
+    val averageRating: Double?,
+    val favoritesCount: Int,
+    val fiveStarCount: Int,
+    val finishedCount: Int,
+    val dnfCount: Int,
+    val unratedFinishedCount: Int,
+    val completionRate: Float?,
+    val ratingDistribution: List<RatingBucket>,
+    val topPositiveTags: List<TagSignalStat>,
+    val topFrictionTags: List<TagSignalStat>,
+    val topRatedGenres: List<GenreTasteStat>,
+    val topRatedAuthors: List<AuthorTasteStat>,
+    val dnfBooks: List<BookEntity>
+) {
+    val hasAnySignal: Boolean
+        get() = ratedCount > 0 || dnfCount > 0 || topPositiveTags.isNotEmpty() || topFrictionTags.isNotEmpty()
+}
 
 object InsightsEngine {
 
@@ -110,7 +163,12 @@ object InsightsEngine {
 
         val validWpmSessions = sessions.mapNotNull { s ->
             val w = wordsForSession(s)
-            if (w != null && w in 10..25_000 && s.activeDurationMs >= 15_000L) s to w else null
+            if (w != null && w >= 10 && s.activeDurationMs >= 15_000L) {
+                val sessionWpm = w / (s.activeDurationMs / 60_000.0)
+                if (sessionWpm in 50.0..1200.0) s to w else null
+            } else {
+                null
+            }
         }
 
         val globalWpm = if (validWpmSessions.sumOf { it.first.activeDurationMs } >= 30_000L) {
@@ -287,17 +345,214 @@ object InsightsEngine {
         )
     }
 
+    fun computeTasteProfile(books: List<BookEntity>): TasteProfileMetrics {
+        val finishedBooks = books.filter { it.isFinished }
+        val dnfBooks = books
+            .filter { !it.isFinished && it.isDnf }
+            .sortedByDescending { it.dnfAtEpochMs ?: it.updatedAtEpochMs }
+
+        val ratedBooks = books.mapNotNull { b ->
+            val r = BookRatingTags.normalizeRating(b.rating) ?: return@mapNotNull null
+            b to r
+        }
+
+        val ratedCount = ratedBooks.size
+        val averageRating = if (ratedCount > 0) {
+            ratedBooks.sumOf { it.second }.toDouble() / ratedCount.toDouble()
+        } else {
+            null
+        }
+        val favoritesCount = ratedBooks.count { it.second >= 4 }
+        val fiveStarCount = ratedBooks.count { it.second == 5 }
+        val unratedFinishedCount = finishedBooks.count { BookRatingTags.normalizeRating(it.rating) == null }
+
+        val decidedCount = finishedBooks.size + dnfBooks.size
+        val completionRate = if (decidedCount > 0) {
+            (finishedBooks.size.toFloat() / decidedCount.toFloat()).coerceIn(0f, 1f)
+        } else {
+            null
+        }
+
+        val countByStar = ratedBooks.groupingBy { it.second }.eachCount()
+        val maxStarCount = (1..5).maxOfOrNull { countByStar[it] ?: 0 }?.coerceAtLeast(1) ?: 1
+        val ratingDistribution = (5 downTo 1).map { star ->
+            val c = countByStar[star] ?: 0
+            RatingBucket(
+                stars = star,
+                count = c,
+                shareFraction = (c.toFloat() / maxStarCount.toFloat()).coerceIn(0f, 1f)
+            )
+        }
+
+        data class TagAcc(
+            val tag: String,
+            val isPositive: Boolean,
+            var count: Int = 0,
+            var ratingSum: Int = 0,
+            var ratingCount: Int = 0,
+            var dnfCount: Int = 0
+        )
+
+        val tagAccByLower = LinkedHashMap<String, TagAcc>()
+        for (book in books) {
+            val tags = book.ratingTagList()
+            if (tags.isEmpty()) continue
+            val rating = BookRatingTags.normalizeRating(book.rating)
+            val isDnf = !book.isFinished && book.isDnf
+            for (tag in tags) {
+                val key = tag.lowercase()
+                val acc = tagAccByLower.getOrPut(key) {
+                    TagAcc(tag = tag, isPositive = BookRatingTags.isPositive(tag))
+                }
+                acc.count++
+                if (rating != null) {
+                    acc.ratingSum += rating
+                    acc.ratingCount++
+                }
+                if (isDnf) acc.dnfCount++
+            }
+        }
+
+        val allTagStats = tagAccByLower.values
+            .map { acc ->
+                TagSignalStat(
+                    tag = acc.tag,
+                    isPositive = acc.isPositive,
+                    count = acc.count,
+                    averageRating = if (acc.ratingCount > 0) acc.ratingSum.toDouble() / acc.ratingCount else null,
+                    dnfCount = acc.dnfCount
+                )
+            }
+            .sortedWith(
+                compareByDescending<TagSignalStat> { it.count }
+                    .thenByDescending { it.averageRating ?: 0.0 }
+                    .thenBy { it.tag.lowercase() }
+            )
+
+        val topPositiveTags = allTagStats.filter { it.isPositive }
+        val topFrictionTags = allTagStats.filter { !it.isPositive }
+
+        data class GenreAcc(
+            val label: String,
+            var ratingSum: Int = 0,
+            var ratedCount: Int = 0,
+            var finishedCount: Int = 0,
+            var dnfCount: Int = 0
+        )
+
+        val genreAccByLower = LinkedHashMap<String, GenreAcc>()
+        for (book in books) {
+            val genres = book.genreList()
+            if (genres.isEmpty()) continue
+            val rating = BookRatingTags.normalizeRating(book.rating)
+            val isDnf = !book.isFinished && book.isDnf
+            for (g in genres) {
+                val key = g.lowercase()
+                val acc = genreAccByLower.getOrPut(key) { GenreAcc(label = g) }
+                if (rating != null) {
+                    acc.ratingSum += rating
+                    acc.ratedCount++
+                }
+                if (book.isFinished) acc.finishedCount++
+                if (isDnf) acc.dnfCount++
+            }
+        }
+
+        val topRatedGenres = genreAccByLower.values
+            .filter { it.ratedCount > 0 || it.dnfCount > 0 }
+            .map { acc ->
+                val decided = acc.finishedCount + acc.dnfCount
+                GenreTasteStat(
+                    genre = acc.label,
+                    ratedCount = acc.ratedCount,
+                    averageRating = if (acc.ratedCount > 0) acc.ratingSum.toDouble() / acc.ratedCount else null,
+                    finishedCount = acc.finishedCount,
+                    dnfCount = acc.dnfCount,
+                    completionRate = if (decided > 0) acc.finishedCount.toFloat() / decided.toFloat() else null
+                )
+            }
+            .sortedWith(
+                compareByDescending<GenreTasteStat> { it.averageRating ?: -1.0 }
+                    .thenByDescending { it.ratedCount }
+                    .thenByDescending { it.finishedCount }
+                    .thenBy { it.genre.lowercase() }
+            )
+
+        data class AuthorAcc(
+            val label: String,
+            var ratingSum: Int = 0,
+            var ratedCount: Int = 0,
+            var finishedCount: Int = 0,
+            var dnfCount: Int = 0
+        )
+
+        val authorAccByLower = LinkedHashMap<String, AuthorAcc>()
+        for (book in books) {
+            val author = book.author?.trim()?.takeIf {
+                it.isNotBlank() && !it.equals("unknown", ignoreCase = true) && !it.equals("unknown author", ignoreCase = true)
+            } ?: continue
+            val rating = BookRatingTags.normalizeRating(book.rating)
+            val isDnf = !book.isFinished && book.isDnf
+            val key = author.lowercase()
+            val acc = authorAccByLower.getOrPut(key) { AuthorAcc(label = author) }
+            if (rating != null) {
+                acc.ratingSum += rating
+                acc.ratedCount++
+            }
+            if (book.isFinished) acc.finishedCount++
+            if (isDnf) acc.dnfCount++
+        }
+
+        val topRatedAuthors = authorAccByLower.values
+            .filter { it.ratedCount > 0 }
+            .map { acc ->
+                AuthorTasteStat(
+                    author = acc.label,
+                    ratedCount = acc.ratedCount,
+                    averageRating = acc.ratingSum.toDouble() / acc.ratedCount,
+                    finishedCount = acc.finishedCount,
+                    dnfCount = acc.dnfCount
+                )
+            }
+            .sortedWith(
+                compareByDescending<AuthorTasteStat> { it.averageRating }
+                    .thenByDescending { it.ratedCount }
+                    .thenByDescending { it.finishedCount }
+                    .thenBy { it.author.lowercase() }
+            )
+
+        return TasteProfileMetrics(
+            ratedCount = ratedCount,
+            averageRating = averageRating,
+            favoritesCount = favoritesCount,
+            fiveStarCount = fiveStarCount,
+            finishedCount = finishedBooks.size,
+            dnfCount = dnfBooks.size,
+            unratedFinishedCount = unratedFinishedCount,
+            completionRate = completionRate,
+            ratingDistribution = ratingDistribution,
+            topPositiveTags = topPositiveTags,
+            topFrictionTags = topFrictionTags,
+            topRatedGenres = topRatedGenres,
+            topRatedAuthors = topRatedAuthors,
+            dnfBooks = dnfBooks
+        )
+    }
+
     fun buildSessionsCsv(
         books: List<BookEntity>,
         sessions: List<ReadingSessionEntity>
     ): String {
         val booksByHash = books.associateBy { it.bookHash }
-        val header = "session_id,book_title,author,genres,device,font_family,started_iso,active_seconds,estimated_words,start_pct,end_pct"
+        val header = "session_id,book_title,author,genres,rating,is_dnf,rating_tags,device,font_family,started_iso,active_seconds,estimated_words,start_pct,end_pct"
         val rows = sessions.sortedByDescending { it.startedAtEpochMs }.map { s ->
             val book = booksByHash[s.bookHash]
             val title = csvEscape(book?.title ?: s.bookHash.take(10))
             val author = csvEscape(book?.author ?: "")
             val genres = csvEscape(book?.genreList()?.joinToString("; ") ?: "")
+            val rating = book?.rating?.let { BookRatingTags.normalizeRating(it)?.toString() } ?: ""
+            val isDnf = if (book != null && !book.isFinished && book.isDnf) "true" else "false"
+            val ratingTags = csvEscape(book?.ratingTagList()?.joinToString("; ") ?: "")
             val device = csvEscape(s.deviceLabel)
             val font = csvEscape(s.fontFamily ?: "")
             val iso = Instant.ofEpochMilli(s.startedAtEpochMs).toString()
@@ -305,7 +560,7 @@ object InsightsEngine {
             val words = s.estimatedWordsRead?.toString() ?: ""
             val startPct = "%.2f".format(s.startProgression * 100.0)
             val endPct = "%.2f".format(s.endProgression * 100.0)
-            "${s.sessionId},$title,$author,$genres,$device,$font,$iso,$secs,$words,$startPct,$endPct"
+            "${s.sessionId},$title,$author,$genres,$rating,$isDnf,$ratingTags,$device,$font,$iso,$secs,$words,$startPct,$endPct"
         }
         return (listOf(header) + rows).joinToString("\n")
     }
