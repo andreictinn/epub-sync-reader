@@ -65,12 +65,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.andrei.epubsync.analytics.AchievementPillar
+import com.andrei.epubsync.analytics.BookPaceForecast
 import com.andrei.epubsync.analytics.GamificationEngine
 import com.andrei.epubsync.analytics.GamificationPrefsState
 import com.andrei.epubsync.analytics.GamificationSnapshot
 import com.andrei.epubsync.analytics.GenreMasteryItem
 import com.andrei.epubsync.analytics.GenreStat
 import com.andrei.epubsync.analytics.InsightsEngine
+import com.andrei.epubsync.analytics.PaceDisplayStyle
+import com.andrei.epubsync.analytics.PacePlannerPrefsState
+import com.andrei.epubsync.analytics.ReadingRhythmProfile
 import com.andrei.epubsync.analytics.ReadingSummaryMetrics
 import com.andrei.epubsync.analytics.TasteProfileMetrics
 import com.andrei.epubsync.analytics.TieredAchievement
@@ -115,6 +119,11 @@ fun InsightsScreen(
     tasteProfile: TasteProfileMetrics,
     gamification: GamificationSnapshot,
     gamificationPrefs: GamificationPrefsState,
+    readingRhythm: ReadingRhythmProfile? = null,
+    activeBookForecasts: List<Pair<BookEntity, BookPaceForecast>> = emptyList(),
+    pacePlannerPrefs: PacePlannerPrefsState = PacePlannerPrefsState(),
+    onSetPaceDisplayStyle: (PaceDisplayStyle) -> Unit = {},
+    onSetUseDevicePace: (Boolean) -> Unit = {},
     onToggleGamification: (Boolean) -> Unit,
     onSetPinnedTitle: (String?) -> Unit,
     onSaveBookOrganization: (book: BookEntity, update: BookOrganizationSave) -> Unit,
@@ -301,6 +310,19 @@ fun InsightsScreen(
                                 value = "${sessions.size}",
                                 subtitle = "${metrics.deviceSplits.size} synced device(s)",
                                 modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    // Reading Rhythm & Pace Horizons Card
+                    if (readingRhythm != null) {
+                        item {
+                            ReadingRhythmCard(
+                                rhythm = readingRhythm,
+                                activeBookForecasts = activeBookForecasts,
+                                prefsState = pacePlannerPrefs,
+                                onSetDisplayStyle = onSetPaceDisplayStyle,
+                                onSetUseDevicePace = onSetUseDevicePace
                             )
                         }
                     }

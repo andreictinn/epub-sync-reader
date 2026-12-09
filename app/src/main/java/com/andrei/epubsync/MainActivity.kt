@@ -27,6 +27,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.andrei.epubsync.analytics.GamificationEngine
 import com.andrei.epubsync.analytics.InsightsEngine
+import com.andrei.epubsync.analytics.PaceForecastEngine
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.diagnostics.DiagnosticsLogger
 import com.andrei.epubsync.ui.diagnostics.DiagnosticsScreen
@@ -118,6 +119,11 @@ private fun EpubSyncApp(container: AppContainer) {
     val syncConfig by container.syncPrefsStore.state.collectAsStateWithLifecycle()
     val isSyncing by container.syncEngine.isSyncing.collectAsStateWithLifecycle()
     val gamificationPrefs by container.gamificationPrefsStore.state.collectAsStateWithLifecycle()
+    val pacePlannerPrefs by container.pacePlannerPrefsStore.state.collectAsStateWithLifecycle()
+
+    val allPositions by container.database.libraryDao()
+        .observeAllPositions()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
 
     val gamificationSnapshot = remember(allBooks, allSessions, allAnnotations) {
         GamificationEngine.computeSnapshot(
@@ -177,6 +183,18 @@ private fun EpubSyncApp(container: AppContainer) {
                 onDismissCelebration = {
                     container.gamificationPrefsStore.markSnapshotSeen(gamificationSnapshot)
                 },
+                allSessions = allSessions,
+                deviceLabel = container.deviceLabel,
+                pacePlannerPrefs = pacePlannerPrefs,
+                onSetTargetDate = { hash, date ->
+                    container.pacePlannerPrefsStore.setTargetDate(hash, date)
+                },
+                onSetPaceDisplayStyle = { style ->
+                    container.pacePlannerPrefsStore.setDisplayStyle(style)
+                },
+                onSetUseDevicePace = { enabled ->
+                    container.pacePlannerPrefsStore.setUseDeviceSpecificPace(enabled)
+                },
                 viewModel = libraryVm
             )
         }
@@ -186,6 +204,7 @@ private fun EpubSyncApp(container: AppContainer) {
             val latestBook = allBooks.find { it.bookHash == route.book.bookHash } ?: route.book
             ReaderScreen(
                 book = latestBook,
+                allBooks = allBooks,
                 allSessions = allSessions,
                 deviceLabel = container.deviceLabel,
                 libraryDao = container.database.libraryDao(),
@@ -194,6 +213,19 @@ private fun EpubSyncApp(container: AppContainer) {
                 appScope = container.appScope,
                 readerLevel = gamificationSnapshot.profile.level,
                 gamificationEnabled = gamificationPrefs.gamificationEnabled,
+                pacePlannerPrefs = pacePlannerPrefs,
+                onSetTargetDate = { date ->
+                    container.pacePlannerPrefsStore.setTargetDate(latestBook.bookHash, date)
+                },
+                onSetPaceDisplayStyle = { style ->
+                    container.pacePlannerPrefsStore.setDisplayStyle(style)
+                },
+                onSetUseDevicePace = { enabled ->
+                    container.pacePlannerPrefsStore.setUseDeviceSpecificPace(enabled)
+                },
+                onMindfulAnchorCompleted = {
+                    container.pacePlannerPrefsStore.recordMindfulSessionCompleted()
+                },
                 onRequestBackgroundSync = { container.triggerBackgroundSync() },
                 onBack = { currentRoute = AppRoute.Library }
             )
@@ -213,6 +245,37 @@ private fun EpubSyncApp(container: AppContainer) {
             val tasteProfile = remember(allBooks) {
                 InsightsEngine.computeTasteProfile(allBooks)
             }
+            val booksByHash = remember(allBooks) {
+                allBooks.associateBy { it.bookHash }
+            }
+            val readingRhythm = remember(allSessions, booksByHash, container.deviceLabel) {
+                PaceForecastEngine.computeReadingRhythm(
+                    sessions = allSessions,
+                    booksByHash = booksByHash,
+                    currentDeviceLabel = container.deviceLabel
+                )
+            }
+            val activeBookForecasts = remember(allBooks, allPositions, allSessions, booksByHash, container.deviceLabel, pacePlannerPrefs) {
+                val positionsByHash = allPositions.associateBy { it.bookHash }
+                allBooks
+                    .filter { book ->
+                        val prog = positionsByHash[book.bookHash]?.progression ?: 0.0
+                        prog > 0.0 && !book.isFinished && !book.isDnf
+                    }
+                    .sortedByDescending { positionsByHash[it.bookHash]?.updatedAtEpochMs ?: 0L }
+                    .map { book ->
+                        val prog = positionsByHash[book.bookHash]?.progression ?: 0.0
+                        book to PaceForecastEngine.forecastBook(
+                            book = book,
+                            currentProgression = prog,
+                            allSessions = allSessions,
+                            booksByHash = booksByHash,
+                            currentDeviceLabel = container.deviceLabel,
+                            useDeviceSpecificPace = pacePlannerPrefs.useDeviceSpecificPace,
+                            targetDate = pacePlannerPrefs.targetDateFor(book.bookHash)
+                        )
+                    }
+            }
 
             InsightsScreen(
                 books = allBooks,
@@ -223,6 +286,15 @@ private fun EpubSyncApp(container: AppContainer) {
                 tasteProfile = tasteProfile,
                 gamification = gamificationSnapshot,
                 gamificationPrefs = gamificationPrefs,
+                readingRhythm = readingRhythm,
+                activeBookForecasts = activeBookForecasts,
+                pacePlannerPrefs = pacePlannerPrefs,
+                onSetPaceDisplayStyle = { style ->
+                    container.pacePlannerPrefsStore.setDisplayStyle(style)
+                },
+                onSetUseDevicePace = { enabled ->
+                    container.pacePlannerPrefsStore.setUseDeviceSpecificPace(enabled)
+                },
                 onToggleGamification = { enabled ->
                     container.gamificationPrefsStore.setGamificationEnabled(enabled)
                 },

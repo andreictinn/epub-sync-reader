@@ -12,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -101,8 +102,14 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.andrei.epubsync.R
+import com.andrei.epubsync.analytics.BookPaceForecast
 import com.andrei.epubsync.analytics.CelebrationBanner
+import com.andrei.epubsync.analytics.PaceDisplayStyle
+import com.andrei.epubsync.analytics.PaceForecastEngine
+import com.andrei.epubsync.analytics.PacePlannerPrefsState
 import com.andrei.epubsync.data.db.BookEntity
+import com.andrei.epubsync.data.db.ReadingSessionEntity
+import com.andrei.epubsync.ui.reader.ReadingRhythmSheet
 import com.andrei.epubsync.data.model.BookGenres
 import com.andrei.epubsync.data.model.genreList
 import com.andrei.epubsync.data.scanner.EpubCoverCache
@@ -145,6 +152,12 @@ fun LibraryScreen(
     celebrationBanner: CelebrationBanner? = null,
     onOpenCelebration: () -> Unit = {},
     onDismissCelebration: () -> Unit = {},
+    allSessions: List<ReadingSessionEntity> = emptyList(),
+    deviceLabel: String = "",
+    pacePlannerPrefs: PacePlannerPrefsState = PacePlannerPrefsState(),
+    onSetTargetDate: (bookHash: String, targetDate: LocalDate?) -> Unit = { _, _ -> },
+    onSetPaceDisplayStyle: (PaceDisplayStyle) -> Unit = {},
+    onSetUseDevicePace: (Boolean) -> Unit = {},
     viewModel: LibraryViewModel
 ) {
     val context = LocalContext.current
@@ -155,6 +168,10 @@ fun LibraryScreen(
 
     var editingBookSnapshot by remember { mutableStateOf<BookEntity?>(null) }
     var quickRateBook by remember { mutableStateOf<BookEntity?>(null) }
+    var rhythmSheetItem by remember { mutableStateOf<Pair<BookEntity, BookPaceForecast>?>(null) }
+    val allBooksByHash = remember(state.items) {
+        state.items.associate { it.book.bookHash to it.book }
+    }
     var showGenreMenu by remember { mutableStateOf(false) }
     var showYearMenu by remember { mutableStateOf(false) }
     var showRatingMenu by remember { mutableStateOf(false) }
@@ -698,10 +715,41 @@ fun LibraryScreen(
                 ) {
                     items(state.items, key = { it.book.bookHash }) { item ->
                         val isSelected = item.book.bookHash in selectedBookHashes
+                        val progress = (item.position?.progression ?: 0.0).coerceIn(0.0, 1.0)
+                        val isInProgress = progress > 0.0 && !item.book.isFinished && !item.book.isDnf
+                        val forecast = remember(
+                            isInProgress,
+                            item.book,
+                            progress,
+                            allSessions,
+                            deviceLabel,
+                            pacePlannerPrefs
+                        ) {
+                            if (isInProgress && pacePlannerPrefs.displayStyle != PaceDisplayStyle.HIDDEN) {
+                                PaceForecastEngine.forecastBook(
+                                    book = item.book,
+                                    currentProgression = progress,
+                                    allSessions = allSessions,
+                                    booksByHash = allBooksByHash,
+                                    currentDeviceLabel = deviceLabel.ifBlank { null },
+                                    useDeviceSpecificPace = pacePlannerPrefs.useDeviceSpecificPace,
+                                    targetDate = pacePlannerPrefs.targetDateFor(item.book.bookHash)
+                                )
+                            } else {
+                                null
+                            }
+                        }
+                        val rhythmHint = remember(forecast, pacePlannerPrefs.displayStyle) {
+                            forecast?.let {
+                                PaceForecastEngine.formatCardHint(it, pacePlannerPrefs.displayStyle)
+                            }
+                        }
                         BookCard(
                             item = item,
                             isSelectionMode = isSelectionMode,
                             isSelected = isSelected,
+                            rhythmHint = rhythmHint,
+                            onRhythmClick = forecast?.let { f -> { rhythmSheetItem = item.book to f } },
                             onOpen = {
                                 if (isSelectionMode) {
                                     selectedBookHashes = if (isSelected) {
@@ -784,6 +832,32 @@ fun LibraryScreen(
                     snackbarHostState.showSnackbar("Removed local file for “${bookToEdit.title}” (kept in $historyLabel history)")
                 }
             }
+        )
+    }
+
+    rhythmSheetItem?.let { (bookForSheet, _) ->
+        val latestItem = state.items.firstOrNull { it.book.bookHash == bookForSheet.bookHash }
+        val latestBook = latestItem?.book ?: bookForSheet
+        val latestProgress = (latestItem?.position?.progression ?: 0.0).coerceIn(0.0, 1.0)
+        val liveForecast = remember(latestBook, latestProgress, allSessions, deviceLabel, pacePlannerPrefs) {
+            PaceForecastEngine.forecastBook(
+                book = latestBook,
+                currentProgression = latestProgress,
+                allSessions = allSessions,
+                booksByHash = allBooksByHash,
+                currentDeviceLabel = deviceLabel.ifBlank { null },
+                useDeviceSpecificPace = pacePlannerPrefs.useDeviceSpecificPace,
+                targetDate = pacePlannerPrefs.targetDateFor(latestBook.bookHash)
+            )
+        }
+        ReadingRhythmSheet(
+            bookTitle = latestBook.title,
+            forecast = liveForecast,
+            prefsState = pacePlannerPrefs,
+            onSetTargetDate = { date -> onSetTargetDate(latestBook.bookHash, date) },
+            onSetDisplayStyle = onSetPaceDisplayStyle,
+            onSetUseDevicePace = onSetUseDevicePace,
+            onDismiss = { rhythmSheetItem = null }
         )
     }
 
@@ -896,6 +970,8 @@ private fun BookCard(
     item: BookShelfItem,
     isSelectionMode: Boolean,
     isSelected: Boolean,
+    rhythmHint: String? = null,
+    onRhythmClick: (() -> Unit)? = null,
     onOpen: () -> Unit,
     onOrganize: () -> Unit,
     onCheckmarkClick: () -> Unit
@@ -1152,6 +1228,18 @@ private fun BookCard(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+                    if (!rhythmHint.isNullOrBlank() && !isSelectionMode) {
+                        Text(
+                            text = rhythmHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clickable(enabled = onRhythmClick != null) { onRhythmClick?.invoke() }
+                                .padding(top = 2.dp)
+                        )
                     }
                 }
 

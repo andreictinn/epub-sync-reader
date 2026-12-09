@@ -83,7 +83,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.andrei.epubsync.analytics.PaceDisplayStyle
+import com.andrei.epubsync.analytics.PaceForecastEngine
+import com.andrei.epubsync.analytics.PacePlannerPrefsState
 import com.andrei.epubsync.analytics.ReadingPaceTracker
+import java.time.LocalDate
 import com.andrei.epubsync.data.db.AnnotationEntity
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.LibraryDao
@@ -188,6 +192,7 @@ private fun buildCustomFontNavigatorConfig(): EpubNavigatorFragment.Configuratio
 @Composable
 fun ReaderScreen(
     book: BookEntity,
+    allBooks: List<BookEntity> = emptyList(),
     allSessions: List<ReadingSessionEntity>,
     deviceLabel: String,
     libraryDao: LibraryDao,
@@ -196,6 +201,11 @@ fun ReaderScreen(
     appScope: CoroutineScope,
     readerLevel: Int = 1,
     gamificationEnabled: Boolean = true,
+    pacePlannerPrefs: PacePlannerPrefsState = PacePlannerPrefsState(),
+    onSetTargetDate: (LocalDate?) -> Unit = {},
+    onSetPaceDisplayStyle: (PaceDisplayStyle) -> Unit = {},
+    onSetUseDevicePace: (Boolean) -> Unit = {},
+    onMindfulAnchorCompleted: () -> Int = { 0 },
     onRequestBackgroundSync: () -> Unit = {},
     onBack: () -> Unit
 ) {
@@ -210,6 +220,9 @@ fun ReaderScreen(
     var showChrome by remember { mutableStateOf(false) }
     var showTocSheet by remember { mutableStateOf(false) }
     var showAnnotationsSheet by remember { mutableStateOf(false) }
+    var showRhythmSheet by remember { mutableStateOf(false) }
+    var activeAnchorMinutes by remember(book.bookHash) { mutableStateOf<Int?>(null) }
+    var completedAnchorMessage by remember(book.bookHash) { mutableStateOf<String?>(null) }
     var showEndOfBookRateSheet by remember(book.bookHash) { mutableStateOf(false) }
     var exitAfterRateSheet by remember(book.bookHash) { mutableStateOf(false) }
     var statusToast by remember { mutableStateOf<String?>(null) }
@@ -517,6 +530,44 @@ fun ReaderScreen(
             bookEstimatedTotalWords = bookTotalWords
         )
     }
+    val booksByHash = remember(allBooks, book, bookTotalWords) {
+        buildMap {
+            allBooks.forEach { put(it.bookHash, it) }
+            put(book.bookHash, book.copy(estimatedTotalWords = bookTotalWords ?: book.estimatedTotalWords))
+        }
+    }
+    val bookForecast = remember(
+        book,
+        bookTotalWords,
+        progression,
+        allSessions,
+        booksByHash,
+        deviceLabel,
+        pacePlannerPrefs
+    ) {
+        PaceForecastEngine.forecastBook(
+            book = book.copy(estimatedTotalWords = bookTotalWords ?: book.estimatedTotalWords),
+            currentProgression = progression,
+            allSessions = allSessions,
+            booksByHash = booksByHash,
+            currentDeviceLabel = deviceLabel,
+            useDeviceSpecificPace = pacePlannerPrefs.useDeviceSpecificPace,
+            targetDate = pacePlannerPrefs.targetDateFor(book.bookHash)
+        )
+    }
+
+    // Quiet Mindful Session Anchor timer — no ticking countdown on the reading canvas
+    LaunchedEffect(activeAnchorMinutes) {
+        val targetMins = activeAnchorMinutes ?: return@LaunchedEffect
+        delay(targetMins * 60_000L)
+        val totalDone = onMindfulAnchorCompleted()
+        activeAnchorMinutes = null
+        completedAnchorMessage = if (totalDone > 1) {
+            "${targetMins}m mindful session complete · $totalDone quiet sessions logged"
+        } else {
+            "${targetMins}m mindful session complete · finish your page whenever you're ready"
+        }
+    }
     val currentPage = remember(pageIndex, currentLocator, progression, isScrubbingSlider) {
         pageIndex.resolveCurrentPage(
             locator = currentLocator,
@@ -792,7 +843,11 @@ fun ReaderScreen(
                             currentPage = currentPage,
                             totalPages = pageIndex.totalPages,
                             progression = progression,
-                            estimatedMinutesRemaining = paceEstimate.estimatedMinutesRemaining
+                            estimatedMinutesRemaining = if (pacePlannerPrefs.displayStyle == PaceDisplayStyle.HIDDEN) {
+                                null
+                            } else {
+                                bookForecast.estimatedMinutesRemaining ?: paceEstimate.estimatedMinutesRemaining
+                            }
                         )
                         Text(
                             text = rightLabel,
@@ -805,6 +860,41 @@ fun ReaderScreen(
                                 }
                                 .padding(start = 12.dp)
                         )
+                    }
+                }
+
+                // Gentle Mindful Session Anchor completion banner (dismissible, non-blocking)
+                AnimatedVisibility(
+                    visible = completedAnchorMessage != null && !showChrome,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Surface(
+                        onClick = { completedAnchorMessage = null },
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.96f),
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        tonalElevation = 4.dp,
+                        shadowElevation = 4.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = completedAnchorMessage ?: "",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Text(
+                                text = "Dismiss",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
 
@@ -954,20 +1044,37 @@ fun ReaderScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val rhythmHint = PaceForecastEngine.formatCardHint(
+                                forecast = bookForecast,
+                                style = pacePlannerPrefs.displayStyle
+                            )
                             val paceLine = buildList {
-                                paceEstimate.estimatedMinutesRemaining?.let { add(formatVerboseMinutesRemaining(it)) }
+                                if (rhythmHint != null) {
+                                    add(rhythmHint)
+                                } else if (pacePlannerPrefs.displayStyle != PaceDisplayStyle.HIDDEN) {
+                                    paceEstimate.estimatedMinutesRemaining?.let { add(formatVerboseMinutesRemaining(it)) }
+                                }
                                 pagesLeftInChapter?.let { add(formatChapterPagesRemaining(it)) }
-                                paceEstimate.estimatedWordsPerMinute?.let { add("$it WPM") }
+                                if (pacePlannerPrefs.displayStyle == PaceDisplayStyle.DETAILED) {
+                                    (bookForecast.effectiveWpm ?: paceEstimate.estimatedWordsPerMinute)?.let { add("$it WPM") }
+                                }
+                                if (activeAnchorMinutes != null) {
+                                    add("${activeAnchorMinutes}m anchor active")
+                                }
                             }.joinToString(" • ")
-                            if (paceLine.isNotEmpty()) {
-                                Text(
-                                    text = paceLine,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = prefsState.theme.chromeFgColor.copy(alpha = 0.72f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = paceLine.ifEmpty { "Reading Rhythm & Session Anchor" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = prefsState.theme.chromeFgColor.copy(alpha = 0.78f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clickable {
+                                        showChrome = false
+                                        showRhythmSheet = true
+                                    }
+                                    .padding(vertical = 2.dp)
+                            )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (!book.isFinished) {
@@ -1339,6 +1446,28 @@ fun ReaderScreen(
                     }
                 }
             }
+        }
+
+        if (showRhythmSheet) {
+            ReadingRhythmSheet(
+                bookTitle = book.title,
+                forecast = bookForecast,
+                prefsState = pacePlannerPrefs,
+                activeAnchorMinutes = activeAnchorMinutes,
+                onStartMindfulAnchor = { mins ->
+                    activeAnchorMinutes = mins
+                    completedAnchorMessage = null
+                    statusToast = "Quiet ${mins}m session anchor started"
+                },
+                onCancelMindfulAnchor = {
+                    activeAnchorMinutes = null
+                    statusToast = "Session anchor ended"
+                },
+                onSetTargetDate = onSetTargetDate,
+                onSetDisplayStyle = onSetPaceDisplayStyle,
+                onSetUseDevicePace = onSetUseDevicePace,
+                onDismiss = { showRhythmSheet = false }
+            )
         }
 
         if (showEndOfBookRateSheet) {
