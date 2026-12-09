@@ -1,6 +1,7 @@
 package com.andrei.epubsync.sync
 
 import android.content.Context
+import com.andrei.epubsync.diagnostics.DiagnosticsLogger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,15 +24,57 @@ interface SyncStateStore {
     fun clearTombstoneBookHashes()
 }
 
-class SyncPrefsStore(context: Context) : SyncStateStore {
-    private val prefs = context.getSharedPreferences("epub_sync_prefs", Context.MODE_PRIVATE)
+class SyncPrefsStore(
+    context: Context,
+    private val cipher: SecretCipher = AndroidKeystoreCipher()
+) : SyncStateStore {
+    companion object {
+        private const val TAG = "SyncPrefsStore"
+        internal const val PREFS_NAME = "epub_sync_prefs"
+        internal const val KEY_GIST_ID = "gist_id"
+        internal const val KEY_TOKEN_ENCRYPTED = "github_token_enc"
+        internal const val KEY_TOKEN_LEGACY_PLAINTEXT = "github_token"
+    }
+
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _state = MutableStateFlow(loadFromDisk())
     override val state: StateFlow<SyncConfigState> = _state.asStateFlow()
 
+    private fun loadTokenFromDisk(): String {
+        val encrypted = prefs.getString(KEY_TOKEN_ENCRYPTED, null)
+        if (!encrypted.isNullOrBlank()) {
+            val decrypted = cipher.decrypt(encrypted)
+            if (decrypted != null) {
+                if (prefs.contains(KEY_TOKEN_LEGACY_PLAINTEXT)) {
+                    prefs.edit().remove(KEY_TOKEN_LEGACY_PLAINTEXT).apply()
+                }
+                return decrypted
+            }
+            DiagnosticsLogger.log("WARN", TAG, "Stored encrypted sync token could not be decrypted; re-provisioning required")
+            return ""
+        }
+
+        // One-time silent migration from legacy plaintext storage
+        val legacyPlain = prefs.getString(KEY_TOKEN_LEGACY_PLAINTEXT, null)?.trim().orEmpty()
+        if (legacyPlain.isNotBlank()) {
+            val migrated = cipher.encrypt(legacyPlain)
+            if (!migrated.isNullOrBlank()) {
+                prefs.edit()
+                    .putString(KEY_TOKEN_ENCRYPTED, migrated)
+                    .remove(KEY_TOKEN_LEGACY_PLAINTEXT)
+                    .apply()
+                DiagnosticsLogger.log("INFO", TAG, "Migrated legacy plaintext sync token to Keystore-encrypted storage")
+            }
+            return legacyPlain
+        }
+
+        return ""
+    }
+
     private fun loadFromDisk(): SyncConfigState {
-        val gistId = prefs.getString("gist_id", "") ?: ""
-        val token = prefs.getString("github_token", "") ?: ""
+        val gistId = prefs.getString(KEY_GIST_ID, "") ?: ""
+        val token = loadTokenFromDisk()
         val lastMs = if (prefs.contains("last_sync_ms")) prefs.getLong("last_sync_ms", 0L) else null
         val summary = prefs.getString(
             "last_sync_summary",
@@ -53,10 +96,20 @@ class SyncPrefsStore(context: Context) : SyncStateStore {
     fun updateCredentials(gistId: String, githubToken: String) {
         val cleanId = gistId.trim()
         val cleanToken = githubToken.trim()
-        prefs.edit()
-            .putString("gist_id", cleanId)
-            .putString("github_token", cleanToken)
-            .apply()
+        val editor = prefs.edit().putString(KEY_GIST_ID, cleanId)
+        if (cleanToken.isBlank()) {
+            editor.remove(KEY_TOKEN_ENCRYPTED).remove(KEY_TOKEN_LEGACY_PLAINTEXT)
+        } else {
+            val encrypted = cipher.encrypt(cleanToken)
+            if (!encrypted.isNullOrBlank()) {
+                editor.putString(KEY_TOKEN_ENCRYPTED, encrypted)
+                    .remove(KEY_TOKEN_LEGACY_PLAINTEXT)
+            } else {
+                DiagnosticsLogger.log("ERROR", TAG, "Keystore encryption unavailable; sync token was not persisted in plaintext")
+                editor.remove(KEY_TOKEN_ENCRYPTED).remove(KEY_TOKEN_LEGACY_PLAINTEXT)
+            }
+        }
+        editor.apply()
         _state.value = _state.value.copy(
             gistId = cleanId,
             githubToken = cleanToken,

@@ -14,5 +14,5 @@ if ([string]::IsNullOrWhiteSpace($cfg.gistId) -or [string]::IsNullOrWhiteSpace($
     throw "local.sync.json must contain non-empty 'gistId' and 'token' fields."
 }
 
-& $adb shell am start -n com.andrei.epubsync/.MainActivity --es gist_id $cfg.gistId --es github_token $cfg.token | Out-Null
+& $adb shell am start -n com.andrei.epubsync.debug/com.andrei.epubsync.MainActivity --es gist_id $cfg.gistId --es github_token $cfg.token | Out-Null
 Write-Host "Provisioned Gist ID ($($cfg.gistId.Substring(0, [Math]::Min(8, $cfg.gistId.Length)))...) to connected device and triggered initial sync." -ForegroundColor Green

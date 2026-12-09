@@ -63,6 +63,20 @@
     - *Deterministic Book Pages:* Built `BookPageIndex` from Readium's `positionsByReadingOrder()` (stable across font sizes, devices, and Scroll/Paged modes), surfacing pages in a tap-to-cycle passive footer (hidden in Full Screen), live slider scrubbing, chapter pages remaining, and TOC/Marks sheets.
     - *Observability:* Upgraded `DiagnosticsLogger` to mirror to Android `logcat` (`EpubSync/*`) and persist to a rotating `files/diagnostics.log` pullable via `adb run-as`.
     - *Safe Rename & Delete:* Preserved user-edited titles/authors on scanner cache misses in both whole-device and SAF scan paths, warned on title+author dedupe collisions, routed deletes through `/Books/.trash` + `deletedBookHashes` tombstones, and added **"Remove File Only (Keep History)"** for Finished books so storage cleanup never erodes reading stats.
+19. **P0 Commercial Hardening — Migration Tests, Keystore Encryption & R8 Release Pipeline (2026-12-09):**
+    - *Automated DB Safety:* Added Robolectric + Room `MigrationTestHelper` JVM tests (`AppDatabaseMigrationTest`) verifying `1→2`, `2→3`, `3→4`, and full `1→4` DAO preservation against exported `app/schemas/*.json` (mounted on `debug` assets only so schemas never enter release APKs), plus `lintDebug` in CI.
+    - *Credential Encryption at Rest:* Replaced plaintext `github_token` storage in `SyncPrefsStore` with native Android Keystore `AES/GCM/NoPadding` (`SecretCipher` / `AndroidKeystoreCipher`) and silent one-time migration from legacy plaintext keys.
+    - *R8 Release Builds & Side-by-Side Dev:* Enabled `isMinifyEnabled = true` and `isShrinkResources = true` with hardened ProGuard rules for Readium 3.1.2, Room, and `kotlinx.serialization`; added `applicationIdSuffix = ".debug"` (`Vellum Debug`) so dev builds install side-by-side with production `Vellum` (`com.andrei.epubsync`).
+    - *Release Signing & CI:* Updated `.github/workflows/build-apk.yml` to gate every push/PR on `testDebugUnitTest lintDebug assembleDebug assembleRelease` and publish signed `vellum-vX.Y.Z.apk` + `.aab` on `v*` tags using `RELEASE_KEYSTORE_B64`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` secrets.
+    - *One-Time Release Keystore Setup Reminder (Before First Signed Release / Play Store Upload):*
+      ```powershell
+      # 1. Generate permanent release keystore outside the repo (back up in password manager; never commit)
+      keytool -genkeypair -v -keystore "$env:USERPROFILE\vellum-release.jks" -keyalg RSA -keysize 2048 -validity 10000 -alias vellum
+
+      # 2. Base64-encode for GitHub Secret RELEASE_KEYSTORE_B64 (copies directly to clipboard)
+      [Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:USERPROFILE\vellum-release.jks")) | Set-Clipboard
+      ```
+      Then configure GitHub Actions Secrets: `RELEASE_KEYSTORE_B64`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS` (`vellum`), and `RELEASE_KEY_PASSWORD`. For local signed release builds, set `VELLUM_RELEASE_KEYSTORE`, `VELLUM_RELEASE_STORE_PASSWORD`, `VELLUM_RELEASE_KEY_ALIAS`, and `VELLUM_RELEASE_KEY_PASSWORD` env vars and run `.\gradlew.bat assembleRelease`.
 
 ---
 
