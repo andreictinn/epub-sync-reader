@@ -170,6 +170,8 @@ class PaceTrackerUnitTest {
         override suspend fun getSessionsForBook(bookHash: String): List<ReadingSessionEntity> = sessions
         override suspend fun getPendingSyncSessions(): List<ReadingSessionEntity> = sessions
         override suspend fun markSessionsSynced(sessionIds: List<String>) {}
+        override suspend fun updateSessionDeviceLabel(deviceId: String, newLabel: String) {}
+        override suspend fun updatePositionDeviceLabel(deviceId: String, newLabel: String) {}
         override fun observeActiveAnnotationsForBook(bookHash: String): Flow<List<AnnotationEntity>> = MutableStateFlow(emptyList())
         override fun observeAllActiveAnnotations(): Flow<List<AnnotationEntity>> = MutableStateFlow(emptyList())
         override suspend fun getAllAnnotations(): List<AnnotationEntity> = emptyList()

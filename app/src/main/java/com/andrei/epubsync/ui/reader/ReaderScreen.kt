@@ -562,10 +562,11 @@ fun ReaderScreen(
         delay(targetMins * 60_000L)
         val totalDone = onMindfulAnchorCompleted()
         activeAnchorMinutes = null
-        completedAnchorMessage = if (totalDone > 1) {
-            "${targetMins}m mindful session complete · $totalDone quiet sessions logged"
-        } else {
-            "${targetMins}m mindful session complete · finish your page whenever you're ready"
+        completedAnchorMessage = buildString {
+            append("${targetMins}m mindful session complete")
+            if (gamificationEnabled) append(" · +25 XP")
+            if (totalDone > 1) append(" ($totalDone quiet sessions)")
+            else append(" · finish your page whenever you're ready")
         }
     }
     val currentPage = remember(pageIndex, currentLocator, progression, isScrubbingSlider) {

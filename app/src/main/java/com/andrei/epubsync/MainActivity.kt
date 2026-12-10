@@ -28,6 +28,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.andrei.epubsync.analytics.GamificationEngine
 import com.andrei.epubsync.analytics.InsightsEngine
 import com.andrei.epubsync.analytics.PaceForecastEngine
+import com.andrei.epubsync.analytics.ReadingLabEngine
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.diagnostics.DiagnosticsLogger
 import com.andrei.epubsync.ui.diagnostics.DiagnosticsScreen
@@ -82,6 +83,12 @@ class MainActivity : FragmentActivity() {
             intent.removeExtra("gist_id")
             intent.removeExtra("github_token")
         }
+        val customDeviceLabel = intent.getStringExtra("device_label")?.trim()
+        if (!customDeviceLabel.isNullOrBlank()) {
+            container.updateDeviceLabel(customDeviceLabel)
+            DiagnosticsLogger.log("INFO", "MainActivity", "Set device label to '$customDeviceLabel' via USB debug intent")
+            intent.removeExtra("device_label")
+        }
     }
 }
 
@@ -120,16 +127,18 @@ private fun EpubSyncApp(container: AppContainer) {
     val isSyncing by container.syncEngine.isSyncing.collectAsStateWithLifecycle()
     val gamificationPrefs by container.gamificationPrefsStore.state.collectAsStateWithLifecycle()
     val pacePlannerPrefs by container.pacePlannerPrefsStore.state.collectAsStateWithLifecycle()
+    val deviceLabel by container.deviceLabelState.collectAsStateWithLifecycle()
 
     val allPositions by container.database.libraryDao()
         .observeAllPositions()
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
-    val gamificationSnapshot = remember(allBooks, allSessions, allAnnotations) {
+    val gamificationSnapshot = remember(allBooks, allSessions, allAnnotations, pacePlannerPrefs.mindfulSessionsCompleted) {
         GamificationEngine.computeSnapshot(
             books = allBooks,
             sessions = allSessions,
-            annotations = allAnnotations
+            annotations = allAnnotations,
+            mindfulSessionsCompleted = pacePlannerPrefs.mindfulSessionsCompleted
         )
     }
 
@@ -183,8 +192,10 @@ private fun EpubSyncApp(container: AppContainer) {
                 onDismissCelebration = {
                     container.gamificationPrefsStore.markSnapshotSeen(gamificationSnapshot)
                 },
+                allBooks = allBooks,
+                allPositions = allPositions,
                 allSessions = allSessions,
-                deviceLabel = container.deviceLabel,
+                deviceLabel = deviceLabel,
                 pacePlannerPrefs = pacePlannerPrefs,
                 onSetTargetDate = { hash, date ->
                     container.pacePlannerPrefsStore.setTargetDate(hash, date)
@@ -206,7 +217,7 @@ private fun EpubSyncApp(container: AppContainer) {
                 book = latestBook,
                 allBooks = allBooks,
                 allSessions = allSessions,
-                deviceLabel = container.deviceLabel,
+                deviceLabel = deviceLabel,
                 libraryDao = container.database.libraryDao(),
                 positionRepo = container.positionRepository,
                 paceTracker = container.paceTracker,
@@ -248,14 +259,21 @@ private fun EpubSyncApp(container: AppContainer) {
             val booksByHash = remember(allBooks) {
                 allBooks.associateBy { it.bookHash }
             }
-            val readingRhythm = remember(allSessions, booksByHash, container.deviceLabel) {
+            val readingRhythm = remember(allSessions, booksByHash, deviceLabel) {
                 PaceForecastEngine.computeReadingRhythm(
                     sessions = allSessions,
                     booksByHash = booksByHash,
-                    currentDeviceLabel = container.deviceLabel
+                    currentDeviceLabel = deviceLabel
                 )
             }
-            val activeBookForecasts = remember(allBooks, allPositions, allSessions, booksByHash, container.deviceLabel, pacePlannerPrefs) {
+            val readingLab = remember(allBooks, allSessions, deviceLabel) {
+                ReadingLabEngine.analyze(
+                    books = allBooks,
+                    sessions = allSessions,
+                    currentDeviceLabel = deviceLabel
+                )
+            }
+            val activeBookForecasts = remember(allBooks, allPositions, allSessions, booksByHash, deviceLabel, pacePlannerPrefs) {
                 val positionsByHash = allPositions.associateBy { it.bookHash }
                 allBooks
                     .filter { book ->
@@ -270,7 +288,7 @@ private fun EpubSyncApp(container: AppContainer) {
                             currentProgression = prog,
                             allSessions = allSessions,
                             booksByHash = booksByHash,
-                            currentDeviceLabel = container.deviceLabel,
+                            currentDeviceLabel = deviceLabel,
                             useDeviceSpecificPace = pacePlannerPrefs.useDeviceSpecificPace,
                             targetDate = pacePlannerPrefs.targetDateFor(book.bookHash)
                         )
@@ -287,6 +305,7 @@ private fun EpubSyncApp(container: AppContainer) {
                 gamification = gamificationSnapshot,
                 gamificationPrefs = gamificationPrefs,
                 readingRhythm = readingRhythm,
+                readingLab = readingLab,
                 activeBookForecasts = activeBookForecasts,
                 pacePlannerPrefs = pacePlannerPrefs,
                 onSetPaceDisplayStyle = { style ->
@@ -314,12 +333,14 @@ private fun EpubSyncApp(container: AppContainer) {
         is AppRoute.Diagnostics -> {
             BackHandler { currentRoute = AppRoute.Library }
             DiagnosticsScreen(
-                deviceLabel = container.deviceLabel,
+                deviceLabel = deviceLabel,
+                defaultDeviceLabel = container.defaultDeviceLabel,
                 deviceId = container.deviceId,
                 bookCount = allBooks.size,
                 sessionCount = allSessions.size,
                 syncPrefsStore = container.syncPrefsStore,
                 syncEngine = container.syncEngine,
+                onUpdateDeviceLabel = { newName -> container.updateDeviceLabel(newName) },
                 onBack = { currentRoute = AppRoute.Library }
             )
         }

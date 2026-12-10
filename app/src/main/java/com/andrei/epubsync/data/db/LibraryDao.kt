@@ -215,6 +215,12 @@ interface LibraryDao {
     @Query("UPDATE reading_sessions SET needsSync = 0 WHERE sessionId IN (:sessionIds)")
     suspend fun markSessionsSynced(sessionIds: List<String>)
 
+    @Query("UPDATE reading_sessions SET deviceLabel = :newLabel, needsSync = 1 WHERE deviceId = :deviceId")
+    suspend fun updateSessionDeviceLabel(deviceId: String, newLabel: String)
+
+    @Query("UPDATE reading_positions SET sourceDeviceLabel = :newLabel, needsSync = 1 WHERE sourceDeviceId = :deviceId")
+    suspend fun updatePositionDeviceLabel(deviceId: String, newLabel: String)
+
     @Query("SELECT * FROM reader_annotations WHERE bookHash = :bookHash AND isDeleted = 0 ORDER BY progression ASC, createdAtEpochMs ASC")
     fun observeActiveAnnotationsForBook(bookHash: String): Flow<List<AnnotationEntity>>
 

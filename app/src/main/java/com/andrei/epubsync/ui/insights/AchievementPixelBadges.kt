@@ -575,6 +575,25 @@ private fun spriteForAchievement(id: String): List<String> = when (id) {
         "................"
     )
 
+    "mindful_presence" -> listOf(
+        ".......kk.......",
+        "......kGGk......",
+        ".....kGwwGk.....",
+        "....kGwwwwGk....",
+        "..kkkGEEEEGkkk..",
+        ".kEEkGEEEEGkEEk.",
+        ".kEeEkGGGGkEeEk.",
+        "..kEeeEkkEeeEk..",
+        "...kEEeeeeEEk...",
+        "..kGGkEeeEkGGk..",
+        "..kGggkkkkggGk..",
+        "...kkggggggkk...",
+        ".....kkkkkk.....",
+        "................",
+        "................",
+        "................"
+    )
+
     // Fallback emerald-gold star crest
     else -> listOf(
         ".......kk.......",

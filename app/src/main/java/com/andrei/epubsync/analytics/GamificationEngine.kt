@@ -27,10 +27,11 @@ data class XpBreakdown(
     val wordsReadXp: Long,
     val finishedBooksXp: Long,
     val reflectionXp: Long,
-    val achievementXp: Long
+    val achievementXp: Long,
+    val mindfulSessionsXp: Long = 0L
 ) {
     val totalXp: Long
-        get() = activeReadingXp + wordsReadXp + finishedBooksXp + reflectionXp + achievementXp
+        get() = activeReadingXp + wordsReadXp + finishedBooksXp + reflectionXp + achievementXp + mindfulSessionsXp
 }
 
 data class ReaderProfile(
@@ -180,6 +181,7 @@ object GamificationEngine {
         books: List<BookEntity>,
         sessions: List<ReadingSessionEntity>,
         annotations: List<AnnotationEntity> = emptyList(),
+        mindfulSessionsCompleted: Int = 0,
         nowEpochMs: Long = System.currentTimeMillis(),
         zoneId: ZoneId = ZoneId.systemDefault()
     ): GamificationSnapshot {
@@ -200,6 +202,7 @@ object GamificationEngine {
             activeAnnotations = activeAnnotations,
             genreLevelByLower = genreLevelByLower,
             weeklyRhythm = weeklyRhythm,
+            mindfulSessionsCompleted = mindfulSessionsCompleted,
             zoneId = zoneId
         )
 
@@ -236,13 +239,15 @@ object GamificationEngine {
             }
 
         val achievementXp = achievements.sumOf { it.xpAwarded }
+        val mindfulSessionsXp = mindfulSessionsCompleted.coerceAtLeast(0).toLong() * 25L
 
         val breakdown = XpBreakdown(
             activeReadingXp = activeReadingXp,
             wordsReadXp = wordsReadXp,
             finishedBooksXp = finishedBooksXp,
             reflectionXp = reflectionXp,
-            achievementXp = achievementXp
+            achievementXp = achievementXp,
+            mindfulSessionsXp = mindfulSessionsXp
         )
 
         val totalXp = breakdown.totalXp
@@ -437,6 +442,7 @@ object GamificationEngine {
         activeAnnotations: List<AnnotationEntity>,
         genreLevelByLower: Map<String, Int>,
         weeklyRhythm: WeeklyRhythmMetrics,
+        mindfulSessionsCompleted: Int = 0,
         zoneId: ZoneId
     ): List<TieredAchievement> {
         val booksByHash = books.associateBy { it.bookHash }
@@ -584,6 +590,16 @@ object GamificationEngine {
                 flavorQuip = "Coffee in one hand, chapter in the other.",
                 value = earlyBirdSessions,
                 targets = listOf(3L, 10L, 25L, 60L),
+                unit = "sessions"
+            ),
+            buildTiered(
+                id = "mindful_presence",
+                pillar = AchievementPillar.CONSISTENCY,
+                title = "Mindful Presence",
+                description = "Complete quiet Mindful Session Anchors without rushing.",
+                flavorQuip = "Unplugged, unhurried, completely in the page.",
+                value = mindfulSessionsCompleted.coerceAtLeast(0).toLong(),
+                targets = listOf(1L, 5L, 15L, 40L),
                 unit = "sessions"
             ),
 

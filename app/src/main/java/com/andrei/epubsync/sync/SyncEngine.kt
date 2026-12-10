@@ -28,7 +28,7 @@ class SyncEngine(
     private val adapter: SyncAdapter,
     private val prefsStore: SyncStateStore,
     private val localDeviceId: String,
-    private val localDeviceLabel: String
+    @Volatile var localDeviceLabel: String
 ) {
     private val tag = "SyncEngine"
     private val syncMutex = Mutex()

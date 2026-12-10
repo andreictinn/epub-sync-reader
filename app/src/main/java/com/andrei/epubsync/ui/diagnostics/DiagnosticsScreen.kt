@@ -48,11 +48,13 @@ import kotlinx.serialization.json.Json
 @Composable
 fun DiagnosticsScreen(
     deviceLabel: String,
+    defaultDeviceLabel: String = deviceLabel,
     deviceId: String,
     bookCount: Int,
     sessionCount: Int,
     syncPrefsStore: SyncPrefsStore,
     syncEngine: SyncEngine,
+    onUpdateDeviceLabel: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -63,6 +65,7 @@ fun DiagnosticsScreen(
 
     var gistIdDraft by remember(syncConfig.gistId) { mutableStateOf(syncConfig.gistId) }
     var tokenDraft by remember(syncConfig.githubToken) { mutableStateOf(syncConfig.githubToken) }
+    var deviceNameDraft by remember(deviceLabel) { mutableStateOf(deviceLabel) }
     var bannerText by remember { mutableStateOf<String?>(null) }
     var tombstoneCount by remember { mutableStateOf(syncPrefsStore.getTombstoneBookHashes().size) }
 
@@ -171,9 +174,40 @@ fun DiagnosticsScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text("Device & Runtime", style = MaterialTheme.typography.titleMedium)
+                        OutlinedTextField(
+                            value = deviceNameDraft,
+                            onValueChange = { deviceNameDraft = it.take(40) },
+                            label = { Text("Device Name (shown in Sync & Pace by Device)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = deviceNameDraft.trim().isNotEmpty() && deviceNameDraft.trim() != deviceLabel,
+                                onClick = {
+                                    val saved = deviceNameDraft.trim()
+                                    onUpdateDeviceLabel(saved)
+                                    bannerText = "Device renamed to \"$saved\""
+                                }
+                            ) {
+                                Text("Save Name")
+                            }
+                            if (deviceLabel != defaultDeviceLabel) {
+                                OutlinedButton(
+                                    onClick = {
+                                        deviceNameDraft = defaultDeviceLabel
+                                        onUpdateDeviceLabel(defaultDeviceLabel)
+                                        bannerText = "Reset device name to \"$defaultDeviceLabel\""
+                                    }
+                                ) {
+                                    Text("Reset")
+                                }
+                            }
+                        }
                         Text(
-                            text = "Device: $deviceLabel (SDK ${Build.VERSION.SDK_INT})",
-                            style = MaterialTheme.typography.bodySmall
+                            text = "Model: ${Build.MANUFACTURER} ${Build.MODEL} (SDK ${Build.VERSION.SDK_INT})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
                             text = "Device ID: ${deviceId.take(12)}...",

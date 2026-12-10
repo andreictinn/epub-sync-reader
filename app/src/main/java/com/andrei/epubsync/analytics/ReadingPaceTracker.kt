@@ -16,7 +16,7 @@ data class PaceEstimate(
 class ReadingPaceTracker(
     private val libraryDao: LibraryDao,
     private val deviceId: String,
-    private val deviceLabel: String,
+    @Volatile var deviceLabel: String,
     private val idleCutoffMs: Long = 150_000L
 ) {
     private val tag = "ReadingPaceTracker"

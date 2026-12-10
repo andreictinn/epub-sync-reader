@@ -11,7 +11,7 @@ import org.readium.r2.shared.publication.Locator
 class ReaderPositionRepository(
     private val libraryDao: LibraryDao,
     private val deviceId: String,
-    private val deviceLabel: String
+    @Volatile var deviceLabel: String
 ) {
     private val tag = "ReaderPositionRepo"
 

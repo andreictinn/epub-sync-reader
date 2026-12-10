@@ -783,6 +783,8 @@ class SyncMergeUnitTest {
         override suspend fun getAllPositions(): List<ReadingPositionEntity> = positions.values.toList()
         override suspend fun getPosition(bookHash: String): ReadingPositionEntity? = positions[bookHash]
         override suspend fun upsertPosition(position: ReadingPositionEntity) { positions[position.bookHash] = position }
+        override suspend fun updateSessionDeviceLabel(deviceId: String, newLabel: String) {}
+        override suspend fun updatePositionDeviceLabel(deviceId: String, newLabel: String) {}
         override suspend fun getPendingSyncPositions(): List<ReadingPositionEntity> = positions.values.filter { it.needsSync }
         override suspend fun insertSession(session: ReadingSessionEntity) { sessions.putIfAbsent(session.sessionId, session) }
         override suspend fun upsertSession(session: ReadingSessionEntity) { sessions[session.sessionId] = session }

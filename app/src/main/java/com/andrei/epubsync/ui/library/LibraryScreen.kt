@@ -104,10 +104,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.andrei.epubsync.R
 import com.andrei.epubsync.analytics.BookPaceForecast
 import com.andrei.epubsync.analytics.CelebrationBanner
+import com.andrei.epubsync.analytics.InsightsEngine
 import com.andrei.epubsync.analytics.PaceDisplayStyle
 import com.andrei.epubsync.analytics.PaceForecastEngine
 import com.andrei.epubsync.analytics.PacePlannerPrefsState
 import com.andrei.epubsync.data.db.BookEntity
+import com.andrei.epubsync.data.db.ReadingPositionEntity
 import com.andrei.epubsync.data.db.ReadingSessionEntity
 import com.andrei.epubsync.ui.reader.ReadingRhythmSheet
 import com.andrei.epubsync.data.model.BookGenres
@@ -152,6 +154,8 @@ fun LibraryScreen(
     celebrationBanner: CelebrationBanner? = null,
     onOpenCelebration: () -> Unit = {},
     onDismissCelebration: () -> Unit = {},
+    allBooks: List<BookEntity> = emptyList(),
+    allPositions: List<ReadingPositionEntity> = emptyList(),
     allSessions: List<ReadingSessionEntity> = emptyList(),
     deviceLabel: String = "",
     pacePlannerPrefs: PacePlannerPrefsState = PacePlannerPrefsState(),
@@ -169,6 +173,7 @@ fun LibraryScreen(
     var editingBookSnapshot by remember { mutableStateOf<BookEntity?>(null) }
     var quickRateBook by remember { mutableStateOf<BookEntity?>(null) }
     var rhythmSheetItem by remember { mutableStateOf<Pair<BookEntity, BookPaceForecast>?>(null) }
+    var showPickNextSheet by remember { mutableStateOf(false) }
     val allBooksByHash = remember(state.items) {
         state.items.associate { it.book.bookHash to it.book }
     }
@@ -508,6 +513,12 @@ fun LibraryScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (!isSelectionMode && state.counts.unread > 0) {
+                    AssistChip(
+                        onClick = { showPickNextSheet = true },
+                        label = { Text("Pick Next Read") }
+                    )
+                }
                 ShelfFilter.entries.forEach { filter ->
                     val count = when (filter) {
                         ShelfFilter.ALL -> state.counts.all
@@ -832,6 +843,30 @@ fun LibraryScreen(
                     snackbarHostState.showSnackbar("Removed local file for “${bookToEdit.title}” (kept in $historyLabel history)")
                 }
             }
+        )
+    }
+
+    if (showPickNextSheet) {
+        val booksForRec = allBooks.ifEmpty { state.items.map { it.book } }
+        val positionsMap = remember(allPositions, state.items) {
+            if (allPositions.isNotEmpty()) {
+                allPositions.associateBy { it.bookHash }
+            } else {
+                state.items.mapNotNull { it.position }.associateBy { it.bookHash }
+            }
+        }
+        val tasteProfile = remember(booksForRec) {
+            InsightsEngine.computeTasteProfile(booksForRec)
+        }
+        PickNextReadSheet(
+            books = booksForRec,
+            positionsByHash = positionsMap,
+            sessions = allSessions,
+            tasteProfile = tasteProfile,
+            deviceLabel = deviceLabel,
+            pacePlannerPrefs = pacePlannerPrefs,
+            onStartReading = onOpenBook,
+            onDismiss = { showPickNextSheet = false }
         )
     }
 

@@ -74,6 +74,7 @@ import com.andrei.epubsync.analytics.GenreStat
 import com.andrei.epubsync.analytics.InsightsEngine
 import com.andrei.epubsync.analytics.PaceDisplayStyle
 import com.andrei.epubsync.analytics.PacePlannerPrefsState
+import com.andrei.epubsync.analytics.ReadingLabSnapshot
 import com.andrei.epubsync.analytics.ReadingRhythmProfile
 import com.andrei.epubsync.analytics.ReadingSummaryMetrics
 import com.andrei.epubsync.analytics.TasteProfileMetrics
@@ -120,6 +121,7 @@ fun InsightsScreen(
     gamification: GamificationSnapshot,
     gamificationPrefs: GamificationPrefsState,
     readingRhythm: ReadingRhythmProfile? = null,
+    readingLab: ReadingLabSnapshot? = null,
     activeBookForecasts: List<Pair<BookEntity, BookPaceForecast>> = emptyList(),
     pacePlannerPrefs: PacePlannerPrefsState = PacePlannerPrefsState(),
     onSetPaceDisplayStyle: (PaceDisplayStyle) -> Unit = {},
@@ -324,6 +326,13 @@ fun InsightsScreen(
                                 onSetDisplayStyle = onSetPaceDisplayStyle,
                                 onSetUseDevicePace = onSetUseDevicePace
                             )
+                        }
+                    }
+
+                    // The Reading Lab (Optimal Font x Time of Day x Device)
+                    if (readingLab != null) {
+                        item {
+                            ReadingLabCard(lab = readingLab)
                         }
                     }
 

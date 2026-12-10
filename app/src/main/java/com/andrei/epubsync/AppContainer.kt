@@ -17,6 +17,9 @@ import com.andrei.epubsync.sync.SyncPrefsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -31,11 +34,32 @@ class AppContainer(context: Context) {
         prefs.edit().putString("device_id", it).apply()
     }
 
-    val deviceLabel: String = prefs.getString("device_label", null)
-        ?: when (Build.MODEL) {
-            "KFSNWI" -> "Amazon Fire Max 11"
-            else -> "${Build.MANUFACTURER.replaceFirstChar { c -> c.uppercase() }} ${Build.MODEL}"
+    val defaultDeviceLabel: String = when (Build.MODEL) {
+        "KFSNWI" -> "Amazon Fire Max 11"
+        else -> "${Build.MANUFACTURER.replaceFirstChar { c -> c.uppercase() }} ${Build.MODEL}"
+    }
+
+    private val _deviceLabelState = MutableStateFlow(
+        prefs.getString("device_label", null)?.takeIf { it.isNotBlank() } ?: defaultDeviceLabel
+    )
+    val deviceLabelState: StateFlow<String> = _deviceLabelState.asStateFlow()
+
+    val deviceLabel: String
+        get() = _deviceLabelState.value
+
+    fun updateDeviceLabel(newLabel: String) {
+        val cleaned = newLabel.trim().ifBlank { defaultDeviceLabel }.take(40)
+        prefs.edit().putString("device_label", cleaned).apply()
+        _deviceLabelState.value = cleaned
+        positionRepository.deviceLabel = cleaned
+        paceTracker.deviceLabel = cleaned
+        syncEngine.localDeviceLabel = cleaned
+        appScope.launch {
+            database.libraryDao().updateSessionDeviceLabel(deviceId, cleaned)
+            database.libraryDao().updatePositionDeviceLabel(deviceId, cleaned)
+            triggerBackgroundSync()
         }
+    }
 
     val database: AppDatabase = Room.databaseBuilder(
         appContext,
