@@ -208,7 +208,7 @@ class LibraryScanner(
                         fileSizeBytes = size,
                         suggestedGenresJson = suggestedJson,
                         addedAtEpochMs = now,
-                        updatedAtEpochMs = now,
+                        updatedAtEpochMs = 0L,
                         needsSync = true
                     )
                 }
@@ -505,7 +505,7 @@ class LibraryScanner(
                         fileSizeBytes = doc.sizeBytes,
                         suggestedGenresJson = suggestedJson,
                         addedAtEpochMs = now,
-                        updatedAtEpochMs = now,
+                        updatedAtEpochMs = 0L,
                         needsSync = true
                     )
                 }

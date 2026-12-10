@@ -134,7 +134,21 @@ class SyncEngine(
                     pulledBooks++
                 } else {
                     val earliestStart = listOfNotNull(local.startedAtEpochMs, rBook.startedAtEpochMs).minOrNull()
-                    val remoteNewer = rBook.updatedAtEpochMs > local.updatedAtEpochMs
+                    val localIsUneditedScan = local.updatedAtEpochMs <= 0L || (
+                        local.updatedAtEpochMs == local.addedAtEpochMs &&
+                            !local.isFinished &&
+                            !local.isDnf &&
+                            local.rating == null &&
+                            local.genresJson.isNullOrBlank() &&
+                            local.ratingTagsJson.isNullOrBlank()
+                        )
+                    val remoteHasCuratedMetadata = rBook.isFinished ||
+                        rBook.isDnf ||
+                        rBook.rating != null ||
+                        rBook.genres.isNotEmpty() ||
+                        rBook.ratingTags.isNotEmpty()
+                    val remoteNewer = rBook.updatedAtEpochMs > local.updatedAtEpochMs ||
+                        (localIsUneditedScan && remoteHasCuratedMetadata)
                     val nextTitle = if (remoteNewer && rBook.title.isNotBlank()) {
                         rBook.title
                     } else {

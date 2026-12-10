@@ -667,6 +667,84 @@ class SyncMergeUnitTest {
         assertTrue(after.needsSync)
     }
 
+    @Test
+    fun `fresh device scan never overwrites remote finished status ratings or genres`() = runTest {
+        val dao = FakeSyncDao()
+        // Fresh device scanned the EPUB today (updatedAtEpochMs == addedAtEpochMs or 0L) with no user edits
+        dao.upsertBook(
+            BookEntity(
+                bookHash = "book-fresh-scan",
+                title = "Dune (Raw Filename)",
+                author = "Frank Herbert",
+                localUri = "file:///Books/dune.epub",
+                addedAtEpochMs = 99_000L,
+                updatedAtEpochMs = 99_000L,
+                needsSync = true
+            )
+        )
+
+        val remoteBundle = SyncBundlePayload(
+            schemaVersion = SyncBundlePayload.CURRENT_SCHEMA_VERSION,
+            exportedAtEpochMs = 50_000L,
+            exportedByDeviceId = "pixel-11-pro",
+            exportedByDeviceLabel = "Pixel",
+            books = listOf(
+                BookSyncPayload(
+                    bookHash = "book-fresh-scan",
+                    title = "Dune",
+                    author = "Frank Herbert",
+                    isFinished = true,
+                    finishedAtEpochMs = 45_000L,
+                    finishedYear = 2026,
+                    genres = listOf("Sci-Fi"),
+                    rating = 5,
+                    ratedAtEpochMs = 46_000L,
+                    ratingTags = listOf("Great worldbuilding"),
+                    addedAtEpochMs = 10_000L,
+                    updatedAtEpochMs = 46_000L
+                )
+            )
+        )
+
+        var pushedBundle: SyncBundlePayload? = null
+        val adapter = object : SyncAdapter {
+            override suspend fun fetchRemoteBundle(gistId: String, token: String) =
+                Result.success<SyncBundlePayload?>(remoteBundle)
+
+            override suspend fun pushRemoteBundle(
+                gistId: String,
+                token: String,
+                bundle: SyncBundlePayload
+            ): Result<Unit> {
+                pushedBundle = bundle
+                return Result.success(Unit)
+            }
+        }
+
+        val engine = SyncEngine(
+            libraryDao = dao,
+            adapter = adapter,
+            prefsStore = FakeSyncStateStore(),
+            localDeviceId = "honour-tab",
+            localDeviceLabel = "Honour"
+        )
+
+        val res = engine.syncNow(forcePushEvenIfClean = true)
+        assertTrue(res is SyncResult.Success)
+        val after = dao.getBookByHash("book-fresh-scan")!!
+        assertEquals("Dune", after.title)
+        assertTrue(after.isFinished)
+        assertEquals(2026, after.finishedYear)
+        assertEquals(5, after.rating)
+        assertEquals(listOf("Sci-Fi"), after.genreList())
+        assertEquals("file:///Books/dune.epub", after.localUri)
+
+        val pushedBook = pushedBundle!!.books.first { it.bookHash == "book-fresh-scan" }
+        assertTrue(pushedBook.isFinished)
+        assertEquals(5, pushedBook.rating)
+        assertEquals(listOf("Sci-Fi"), pushedBook.genres)
+    }
+
     private class FakeSyncDao : LibraryDao {
         private val books = LinkedHashMap<String, BookEntity>()
         private val positions = LinkedHashMap<String, ReadingPositionEntity>()
