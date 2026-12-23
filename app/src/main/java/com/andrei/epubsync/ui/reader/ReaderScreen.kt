@@ -198,7 +198,7 @@ private fun buildCustomFontNavigatorConfig(): EpubNavigatorFragment.Configuratio
     ).apply {
         addFontFamilyDeclaration(FontFamily("Literata")) {
             addFontFace {
-                addSource("fonts/Literata-Regular.ttf", preload = true)
+                addSource("fonts/Literata-Regular.ttf", preload = false)
                 setFontStyle(FontStyle.NORMAL)
                 setFontWeight(200..900)
             }
@@ -210,7 +210,7 @@ private fun buildCustomFontNavigatorConfig(): EpubNavigatorFragment.Configuratio
         }
         addFontFamilyDeclaration(FontFamily("Atkinson Hyperlegible")) {
             addFontFace {
-                addSource("fonts/AtkinsonHyperlegible-Regular.ttf", preload = true)
+                addSource("fonts/AtkinsonHyperlegible-Regular.ttf", preload = false)
                 setFontStyle(FontStyle.NORMAL)
                 setFontWeight(FontWeight.NORMAL)
             }
