@@ -262,6 +262,7 @@ fun ReaderScreen(
 
     val prefsStore = remember { ReaderPrefsStore(context) }
     var prefsState by remember { mutableStateOf(prefsStore.load()) }
+    val latestLayoutMode by rememberUpdatedState(prefsState.layoutMode)
     var showChrome by remember(book.bookHash) { mutableStateOf(false) }
     var showTocSheet by remember(book.bookHash) { mutableStateOf(false) }
     var showAnnotationsSheet by remember(book.bookHash) { mutableStateOf(false) }
@@ -389,11 +390,42 @@ fun ReaderScreen(
         )
     }
 
+    fun attachScrollSwipeLockRecursive(view: View?, lockHorizontalSwipe: Boolean) {
+        if (view == null) return
+        if (view is android.webkit.WebView) {
+            view.setOnTouchListener { v, _ ->
+                if (lockHorizontalSwipe) {
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                false
+            }
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                attachScrollSwipeLockRecursive(view.getChildAt(i), lockHorizontalSwipe)
+            }
+        }
+    }
+
+    fun applyScrollSwipeLock(fragment: EpubNavigatorFragment?, mode: ReadingLayoutMode) {
+        val lock = (mode == ReadingLayoutMode.SCROLL)
+        attachScrollSwipeLockRecursive(fragment?.view, lock)
+    }
+
+    // Lock horizontal chapter-swiping in Scroll mode so diagonal vertical scrolls never jump chapters
+    LaunchedEffect(navigatorRef, prefsState.layoutMode, hasRenderedFirstLocation, currentLocator?.href) {
+        val nav = navigatorRef ?: return@LaunchedEffect
+        applyScrollSwipeLock(nav, prefsState.layoutMode)
+        delay(200L)
+        applyScrollSwipeLock(nav, prefsState.layoutMode)
+    }
+
     fun applyPrefs(next: ReaderPrefsState) {
         val fontChanged = next.fontChoice != prefsState.fontChoice
         prefsState = next
         prefsStore.save(next)
         navigatorRef?.submitPreferences(buildEpubPreferences(next))
+        applyScrollSwipeLock(navigatorRef, next.layoutMode)
         if (fontChanged) {
             scope.launch {
                 paceTracker.switchFontMidSession(next.fontChoice.label)
@@ -508,16 +540,18 @@ fun ReaderScreen(
             navigatorRef = fragment
 
             if (wiredFragments.add(fragment)) {
-                fragment.addInputListener(
-                    DirectionalNavigationAdapter(navigator = fragment)
-                )
+                val directionalNav = DirectionalNavigationAdapter(navigator = fragment)
                 fragment.addInputListener(object : InputListener {
                     override fun onTap(event: TapEvent): Boolean {
+                        if (latestLayoutMode == ReadingLayoutMode.PAGINATED && directionalNav.onTap(event)) {
+                            return true
+                        }
                         statusToast = null
                         showChrome = !showChrome
                         return true
                     }
                 })
+                applyScrollSwipeLock(fragment, prefsState.layoutMode)
 
                 fragment.lifecycleScope.launch {
                     fragment.currentLocator.collect { loc ->
@@ -1804,27 +1838,60 @@ fun ReaderScreen(
                         }
                     }
 
-                    Slider(
-                        value = progression.toFloat().coerceIn(0f, 1f),
-                        onValueChange = {
-                            isScrubbingSlider = true
-                            progression = it.toDouble()
-                        },
-                        onValueChangeFinished = {
-                            isScrubbingSlider = false
-                            val pub = publication ?: return@Slider
-                            val desiredProg = progression
-                            scope.launch {
-                                val target = pub.locateProgression(desiredProg)
-                                if (target != null) {
-                                    navigatorRef?.go(target, animated = false)
-                                    currentLocator = target
-                                    paceTracker.onUserInteraction(newProgression = desiredProg)
-                                    saveBookmarkOnly()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    navigatorRef?.goBackward(animated = false)
                                 }
-                            }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = prefsState.theme.chromeFgColor
+                            )
+                        ) {
+                            Text("Prev", style = MaterialTheme.typography.labelMedium)
                         }
-                    )
+                        Slider(
+                            value = progression.toFloat().coerceIn(0f, 1f),
+                            onValueChange = {
+                                isScrubbingSlider = true
+                                progression = it.toDouble()
+                            },
+                            onValueChangeFinished = {
+                                isScrubbingSlider = false
+                                val pub = publication ?: return@Slider
+                                val desiredProg = progression
+                                scope.launch {
+                                    val target = pub.locateProgression(desiredProg)
+                                    if (target != null) {
+                                        navigatorRef?.go(target, animated = false)
+                                        currentLocator = target
+                                        paceTracker.onUserInteraction(newProgression = desiredProg)
+                                        saveBookmarkOnly()
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    navigatorRef?.goForward(animated = false)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = prefsState.theme.chromeFgColor
+                            )
+                        ) {
+                            Text("Next", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
 
                     // Font selector row (for individuated reading speed experiment)
                     Row(
