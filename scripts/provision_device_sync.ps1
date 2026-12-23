@@ -1,4 +1,4 @@
-# Reads local.sync.json (gitignored) and provisions Gist Sync onto the USB-connected device
+# Reads local.sync.json (gitignored) and provisions Gist Sync onto all USB/Wireless-connected devices
 # without printing secrets to terminal logs or chat transcripts.
 $ErrorActionPreference = "Stop"
 
@@ -14,5 +14,21 @@ if ([string]::IsNullOrWhiteSpace($cfg.gistId) -or [string]::IsNullOrWhiteSpace($
     throw "local.sync.json must contain non-empty 'gistId' and 'token' fields."
 }
 
-& $adb shell am start -n com.andrei.epubsync.debug/com.andrei.epubsync.MainActivity --es gist_id $cfg.gistId --es github_token $cfg.token | Out-Null
-Write-Host "Provisioned Gist ID ($($cfg.gistId.Substring(0, [Math]::Min(8, $cfg.gistId.Length)))...) to connected device and triggered initial sync." -ForegroundColor Green
+$readySerials = @()
+foreach ($line in (& $adb devices)) {
+    $trimmed = $line.Trim()
+    $parts = $trimmed -split '\s+'
+    if ($parts.Length -ge 2 -and $parts[1] -eq "device") {
+        $readySerials += $parts[0]
+    }
+}
+
+if ($readySerials.Count -eq 0) {
+    throw "No authorized Android devices found via adb."
+}
+
+foreach ($serial in $readySerials) {
+    & $adb -s $serial shell am start -S -n com.andrei.epubsync/.MainActivity --es gist_id $cfg.gistId --es github_token $cfg.token | Out-Null
+}
+
+Write-Host "Provisioned Gist ID ($($cfg.gistId.Substring(0, [Math]::Min(8, $cfg.gistId.Length)))...) to $($readySerials.Count) device(s) and triggered initial sync." -ForegroundColor Green

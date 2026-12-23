@@ -281,7 +281,7 @@ class LibraryViewModel(
                 }
                 prefs.edit().putInt("metadata_norm_migration_version", 1).apply()
             }
-            if (LibraryScanner.hasAllFilesAccess()) {
+            if (LibraryScanner.hasAllFilesAccess() || !folderUriString.value.isNullOrBlank()) {
                 rescanLibrary()
             } else {
                 backfillMissingCoversOnly()
@@ -542,7 +542,10 @@ class LibraryViewModel(
         }
     }
 
-    fun deleteBooksFromLibrary(books: List<BookEntity>) {
+    fun deleteBooksFromLibrary(
+        books: List<BookEntity>,
+        onCompleted: (movedFilesCount: Int) -> Unit = {}
+    ) {
         if (books.isEmpty()) return
         viewModelScope.launch {
             val nowMs = System.currentTimeMillis()
@@ -573,7 +576,18 @@ class LibraryViewModel(
                 "LibraryViewModel",
                 "Deleted ${hashes.size} book(s) from library (moved $movedFiles file(s) to /Books/.trash)"
             )
+            onCompleted(movedFiles)
             onRequestBackgroundSync()
+        }
+    }
+
+    fun restoreTrashedAndRescan(onCompleted: (restoredFiles: Int) -> Unit = {}) {
+        viewModelScope.launch {
+            val restored = scanner.restoreTrashedBooks()
+            onCompleted(restored)
+            if (LibraryScanner.hasAllFilesAccess() || !folderUriString.value.isNullOrBlank()) {
+                rescanLibrary()
+            }
         }
     }
 

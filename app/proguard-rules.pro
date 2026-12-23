@@ -1,12 +1,12 @@
 # Preserve stack trace readability in Diagnostics and crash logs
 -keepattributes SourceFile,LineNumberTable,*Annotation*,InnerClasses,Signature,EnclosingMethod
 
-# kotlinx.serialization (SyncModels & JSON payloads)
--keep,includedescriptorclasses class com.andrei.epubsync.data.model.**$$serializer { *; }
--keepclassmembers class com.andrei.epubsync.data.model.** {
+# kotlinx.serialization (all app @Serializable models & JSON payloads)
+-keep,includedescriptorclasses class com.andrei.epubsync.**$$serializer { *; }
+-keepclassmembers class com.andrei.epubsync.** {
     *** Companion;
 }
--keepclasseswithmembers class com.andrei.epubsync.data.model.** {
+-keepclasseswithmembers class com.andrei.epubsync.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keepclassmembers class * {
@@ -18,10 +18,11 @@
 -keep @androidx.room.Entity class *
 -keep class com.andrei.epubsync.data.db.**_Impl { *; }
 
-# Readium 3.x Navigator WebView JS bridges & Fragments
+# Readium 3.x Toolkit (Streamer, Shared, Navigator child page fragments, serializers & WebView JS bridges)
+# Readium AARs do not ship consumer ProGuard rules; preserve all toolkit classes & WebViewAssetLoader bridges.
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
--keep class org.readium.r2.navigator.epub.EpubNavigatorFragment { *; }
--keep class org.readium.r2.shared.publication.** { *; }
+-keep class org.readium.** { *; }
+-keep class androidx.webkit.** { *; }
 -dontwarn org.readium.**

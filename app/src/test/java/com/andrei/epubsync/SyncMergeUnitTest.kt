@@ -461,6 +461,7 @@ class SyncMergeUnitTest {
         private val _state = MutableStateFlow(SyncConfigState(gistId = "g1", githubToken = "t1"))
         override val state: StateFlow<SyncConfigState> = _state
         private val tombstones = LinkedHashSet<String>()
+        private var pendingReset = false
 
         override fun recordSyncOutcome(summary: String, syncedAtEpochMs: Long?) {
             _state.value = _state.value.copy(
@@ -471,7 +472,12 @@ class SyncMergeUnitTest {
 
         override fun getTombstoneBookHashes(): Set<String> = tombstones.toSet()
         override fun addTombstoneBookHashes(hashes: Collection<String>) { tombstones.addAll(hashes) }
-        override fun clearTombstoneBookHashes() { tombstones.clear() }
+        override fun clearTombstoneBookHashes() {
+            tombstones.clear()
+            pendingReset = true
+        }
+        override fun isPendingRemoteTombstoneReset(): Boolean = pendingReset
+        override fun clearRemoteTombstoneResetPending() { pendingReset = false }
     }
 
     private class InMemoryGistAdapter(initial: SyncBundlePayload?) : SyncAdapter {
@@ -745,6 +751,98 @@ class SyncMergeUnitTest {
         assertEquals(listOf("Sci-Fi"), pushedBook.genres)
     }
 
+    @Test
+    fun `opening a freshly scanned book before sync preserves remote curated metadata and merges word count`() = runTest {
+        val dao = FakeSyncDao()
+        dao.upsertBook(
+            BookEntity(
+                bookHash = "book-opened-offline",
+                title = "Hyperion_raw",
+                author = "Simmons, Dan",
+                localUri = "file:///Books/hyperion.epub",
+                addedAtEpochMs = 90_000L,
+                updatedAtEpochMs = 0L,
+                needsSync = true
+            )
+        )
+        // Simulate ReaderScreen opening the book & scrolling past 0.5% offline before initial sync
+        dao.updateEstimatedTotalWords("book-opened-offline", 185_000)
+        dao.markBookStartedIfUnset("book-opened-offline", 91_000L)
+
+        val remoteBundle = SyncBundlePayload(
+            schemaVersion = SyncBundlePayload.CURRENT_SCHEMA_VERSION,
+            exportedAtEpochMs = 50_000L,
+            exportedByDeviceId = "pixel-11-pro",
+            exportedByDeviceLabel = "Pixel 11 Pro",
+            books = listOf(
+                BookSyncPayload(
+                    bookHash = "book-opened-offline",
+                    title = "Hyperion",
+                    author = "Dan Simmons",
+                    isFinished = true,
+                    finishedAtEpochMs = 40_000L,
+                    finishedYear = 2026,
+                    genres = listOf("Sci-Fi"),
+                    rating = 5,
+                    ratedAtEpochMs = 40_000L,
+                    addedAtEpochMs = 10_000L,
+                    updatedAtEpochMs = 40_000L
+                )
+            )
+        )
+
+        val adapter = InMemoryGistAdapter(initial = remoteBundle)
+        val engine = SyncEngine(dao, adapter, FakeSyncStateStore(), "honor-tab", "Honor Tablet")
+
+        val res = engine.syncNow()
+        assertTrue(res is SyncResult.Success)
+        val merged = dao.getBookByHash("book-opened-offline")!!
+        assertEquals("Hyperion", merged.title)
+        assertEquals("Dan Simmons", merged.author)
+        assertTrue(merged.isFinished)
+        assertEquals(5, merged.rating)
+        assertEquals(185_000, merged.estimatedTotalWords)
+        assertEquals(91_000L, merged.startedAtEpochMs)
+    }
+
+    @Test
+    fun `clearTombstoneBookHashes clears remote deletedBookHashes on next sync instead of re-importing them`() = runTest {
+        val dao = FakeSyncDao()
+        dao.upsertBook(
+            BookEntity(
+                bookHash = "restored-book",
+                title = "Restored Classic",
+                localUri = "file:///Books/restored.epub",
+                addedAtEpochMs = 5_000L,
+                updatedAtEpochMs = 5_000L,
+                needsSync = true
+            )
+        )
+
+        val remoteWithOldTombstone = SyncBundlePayload(
+            schemaVersion = SyncBundlePayload.CURRENT_SCHEMA_VERSION,
+            exportedAtEpochMs = 4_000L,
+            exportedByDeviceId = "pixel",
+            exportedByDeviceLabel = "Pixel",
+            deletedBookHashes = listOf("restored-book")
+        )
+
+        val stateStore = FakeSyncStateStore().apply {
+            addTombstoneBookHashes(listOf("restored-book"))
+            clearTombstoneBookHashes()
+        }
+        val adapter = InMemoryGistAdapter(initial = remoteWithOldTombstone)
+        val engine = SyncEngine(dao, adapter, stateStore, "honor-tab", "Honor Tablet")
+
+        val res = engine.syncNow()
+        assertTrue(res is SyncResult.Success)
+        assertFalse(stateStore.isPendingRemoteTombstoneReset())
+        assertTrue(stateStore.getTombstoneBookHashes().isEmpty())
+        assertEquals("Restored Classic", dao.getBookByHash("restored-book")?.title)
+        assertTrue(adapter.stored!!.deletedBookHashes.isEmpty())
+        assertEquals(1, adapter.stored!!.books.size)
+    }
+
     private class FakeSyncDao : LibraryDao {
         private val books = LinkedHashMap<String, BookEntity>()
         private val positions = LinkedHashMap<String, ReadingPositionEntity>()
@@ -758,7 +856,11 @@ class SyncMergeUnitTest {
         override suspend fun deletePositionsByHashes(bookHashes: List<String>) { bookHashes.forEach { positions.remove(it) } }
         override suspend fun getPendingSyncBooks(): List<BookEntity> = books.values.filter { it.needsSync }
         override suspend fun updateCoverCachePath(bookHash: String, coverCachePath: String) {}
-        override suspend fun updateEstimatedTotalWords(bookHash: String, estimatedTotalWords: Int, updatedAtEpochMs: Long) {}
+        override suspend fun updateEstimatedTotalWords(bookHash: String, estimatedTotalWords: Int) {
+            books[bookHash]?.let {
+                books[bookHash] = it.copy(estimatedTotalWords = estimatedTotalWords, needsSync = true)
+            }
+        }
         override suspend fun markBooksSynced(bookHashes: List<String>) {
             bookHashes.forEach { h -> books[h]?.let { books[h] = it.copy(needsSync = false) } }
         }
@@ -854,9 +956,14 @@ class SyncMergeUnitTest {
         }
         override suspend fun markBookStartedIfUnset(
             bookHash: String,
-            startedAtEpochMs: Long,
-            updatedAtEpochMs: Long
-        ) {}
+            startedAtEpochMs: Long
+        ) {
+            books[bookHash]?.let {
+                if (it.startedAtEpochMs == null) {
+                    books[bookHash] = it.copy(startedAtEpochMs = startedAtEpochMs, needsSync = true)
+                }
+            }
+        }
         override fun observeAllPositions(): Flow<List<ReadingPositionEntity>> = MutableStateFlow(positions.values.toList())
         override suspend fun getAllPositions(): List<ReadingPositionEntity> = positions.values.toList()
         override suspend fun getPosition(bookHash: String): ReadingPositionEntity? = positions[bookHash]

@@ -106,5 +106,28 @@ class MetadataNormalizerUnitTest {
         val genghis1 = MetadataNormalizer.computeTitleDedupeKey("Genghis: Empire of Silver", "Conn Iggulden")
         val genghis3 = MetadataNormalizer.computeTitleDedupeKey("Genghis: Bones of the Hills", "Conn Iggulden")
         org.junit.Assert.assertNotEquals(genghis1, genghis3)
+
+        // Book 1 alternate edition with ": Book One of..." still matches plain title
+        val twokPlain = MetadataNormalizer.computeTitleDedupeKey("The Way of Kings", "Brandon Sanderson")
+        val twokSub = MetadataNormalizer.computeTitleDedupeKey(
+            "The Way of Kings: Book One of the Stormlight Archive",
+            "Brandon Sanderson"
+        )
+        assertEquals(twokPlain, twokSub)
+
+        // Multi-volume series sharing the same main title must never collide across volumes
+        val hwfwm1 = MetadataNormalizer.computeTitleDedupeKey("He Who Fights with Monsters: Book 1", "Shirtaloon")
+        val hwfwm2 = MetadataNormalizer.computeTitleDedupeKey("He Who Fights with Monsters: Book 2", "Shirtaloon")
+        val hwfwm3 = MetadataNormalizer.computeTitleDedupeKey("He Who Fights with Monsters: Book Three", "Shirtaloon")
+        org.junit.Assert.assertNotEquals(hwfwm1, hwfwm2)
+        org.junit.Assert.assertNotEquals(hwfwm2, hwfwm3)
+
+        val solo1 = MetadataNormalizer.computeTitleDedupeKey("Solo Leveling (Vol. 1)", "Chugong")
+        val solo2 = MetadataNormalizer.computeTitleDedupeKey("Solo Leveling (Vol. 2)", "Chugong")
+        org.junit.Assert.assertNotEquals(solo1, solo2)
+
+        val berserk1 = MetadataNormalizer.computeTitleDedupeKey("Berserk (Berserk 01)", "Kentaro Miura")
+        val berserk2 = MetadataNormalizer.computeTitleDedupeKey("Berserk (Berserk 02)", "Kentaro Miura")
+        org.junit.Assert.assertNotEquals(berserk1, berserk2)
     }
 }

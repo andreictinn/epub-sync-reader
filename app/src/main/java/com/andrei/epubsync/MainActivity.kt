@@ -222,6 +222,8 @@ private fun EpubSyncApp(container: AppContainer) {
                 positionRepo = container.positionRepository,
                 paceTracker = container.paceTracker,
                 appScope = container.appScope,
+                scanner = container.libraryScanner,
+                onRescanLibrary = { libraryVm.rescanLibrary() },
                 readerLevel = gamificationSnapshot.profile.level,
                 gamificationEnabled = gamificationPrefs.gamificationEnabled,
                 pacePlannerPrefs = pacePlannerPrefs,
@@ -341,6 +343,7 @@ private fun EpubSyncApp(container: AppContainer) {
                 syncPrefsStore = container.syncPrefsStore,
                 syncEngine = container.syncEngine,
                 onUpdateDeviceLabel = { newName -> container.updateDeviceLabel(newName) },
+                onRestoreTrashedAndRescan = { cb -> libraryVm.restoreTrashedAndRescan(cb) },
                 onBack = { currentRoute = AppRoute.Library }
             )
         }

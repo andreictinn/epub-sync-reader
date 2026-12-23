@@ -90,4 +90,22 @@ class SyncPrefsStoreUnitTest {
         assertNull(rawPrefs.getString(SyncPrefsStore.KEY_TOKEN_LEGACY_PLAINTEXT, null))
         assertFalse(store.state.value.isConfigured)
     }
+
+    @Test
+    fun clearTombstoneBookHashes_marksPendingRemoteResetUntilAcknowledged() {
+        val store = SyncPrefsStore(context, cipher = fakeCipher)
+        store.addTombstoneBookHashes(listOf("hash-a", "hash-b"))
+        assertEquals(setOf("hash-a", "hash-b"), store.getTombstoneBookHashes())
+        assertFalse(store.isPendingRemoteTombstoneReset())
+
+        store.clearTombstoneBookHashes()
+        assertTrue(store.getTombstoneBookHashes().isEmpty())
+        assertTrue(store.isPendingRemoteTombstoneReset())
+
+        val reloaded = SyncPrefsStore(context, cipher = fakeCipher)
+        assertTrue(reloaded.isPendingRemoteTombstoneReset())
+
+        reloaded.clearRemoteTombstoneResetPending()
+        assertFalse(reloaded.isPendingRemoteTombstoneReset())
+    }
 }

@@ -48,8 +48,7 @@ class ReaderPositionRepository(
         if (progression > 0.005) {
             libraryDao.markBookStartedIfUnset(
                 bookHash = bookHash,
-                startedAtEpochMs = now,
-                updatedAtEpochMs = now
+                startedAtEpochMs = now
             )
         }
         DiagnosticsLogger.log(

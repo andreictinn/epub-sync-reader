@@ -41,7 +41,7 @@ jobs:
             KEYSTORE_PATH="$RUNNER_TEMP/vellum-debug.keystore"
             printf '%s' "$DEBUG_KEYSTORE_B64" | tr -d '\r\n' | base64 -d > "$KEYSTORE_PATH"
             echo "VELLUM_DEBUG_KEYSTORE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-            echo "Restored shared debug keystore."
+            echo "Restored shared debug keystore for seamless OTA upgrades."
           else
             echo "DEBUG_KEYSTORE_B64 not set; using ephemeral debug keystore."
           fi
@@ -61,7 +61,7 @@ jobs:
             echo "Restored release signing keystore."
           else
             echo "HAS_RELEASE_SIGNING=false" >> "$GITHUB_ENV"
-            echo "Release signing secrets not configured; release build will run unsigned for R8 verification."
+            echo "Release signing secrets not configured; release build will run unsigned for R8 verification and tagged OTA releases will use shared debug keystore."
           fi
 
       - name: Run unit tests, migration tests, lint, and assemble debug + R8 release APKs
@@ -79,22 +79,21 @@ jobs:
           VELLUM_RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: ./gradlew bundleRelease --no-daemon
 
-      - name: Verify release signing is present before publishing tag release
-        if: startsWith(github.ref, 'refs/tags/v') && env.HAS_RELEASE_SIGNING != 'true'
+      - name: Prepare versioned OTA release assets
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          echo "::error::Cannot publish a tagged release without RELEASE_KEYSTORE_B64, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, and RELEASE_KEY_PASSWORD configured in GitHub Secrets."
-          exit 1
+          mkdir -p release-assets
+          if [ "$HAS_RELEASE_SIGNING" = "true" ]; then
+            cp app/build/outputs/apk/release/app-release.apk "release-assets/vellum-${GITHUB_REF_NAME}.apk"
+            cp app/build/outputs/bundle/release/app-release.aab "release-assets/vellum-${GITHUB_REF_NAME}.aab"
+          else
+            cp app/build/outputs/apk/debug/app-debug.apk "release-assets/vellum-${GITHUB_REF_NAME}.apk"
+          fi
 
-      - name: Prepare versioned release APK and AAB
-        if: startsWith(github.ref, 'refs/tags/v') && env.HAS_RELEASE_SIGNING == 'true'
-        run: |
-          cp app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/vellum-${GITHUB_REF_NAME}.apk"
-          cp app/build/outputs/bundle/release/app-release.aab "app/build/outputs/bundle/release/vellum-${GITHUB_REF_NAME}.aab"
-
-      - name: Upload debug APK artifact
+      - name: Upload installable Vellum APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: vellum-debug
+          name: vellum-apk
           path: app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload signed release APK artifact
@@ -105,10 +104,8 @@ jobs:
           path: app/build/outputs/apk/release/app-release.apk
 
       - name: Publish GitHub Release on version tag
-        if: startsWith(github.ref, 'refs/tags/v') && env.HAS_RELEASE_SIGNING == 'true'
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            app/build/outputs/apk/release/vellum-${{ github.ref_name }}.apk
-            app/build/outputs/bundle/release/vellum-${{ github.ref_name }}.aab
+          files: release-assets/*
           generate_release_notes: true

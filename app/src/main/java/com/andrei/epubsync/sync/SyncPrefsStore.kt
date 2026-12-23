@@ -22,6 +22,8 @@ interface SyncStateStore {
     fun getTombstoneBookHashes(): Set<String>
     fun addTombstoneBookHashes(hashes: Collection<String>)
     fun clearTombstoneBookHashes()
+    fun isPendingRemoteTombstoneReset(): Boolean = false
+    fun clearRemoteTombstoneResetPending() {}
 }
 
 class SyncPrefsStore(
@@ -143,6 +145,16 @@ class SyncPrefsStore(
     }
 
     override fun clearTombstoneBookHashes() {
-        prefs.edit().remove("deleted_book_hashes").apply()
+        prefs.edit()
+            .remove("deleted_book_hashes")
+            .putBoolean("pending_tombstone_reset", true)
+            .apply()
+    }
+
+    override fun isPendingRemoteTombstoneReset(): Boolean =
+        prefs.getBoolean("pending_tombstone_reset", false)
+
+    override fun clearRemoteTombstoneResetPending() {
+        prefs.edit().remove("pending_tombstone_reset").apply()
     }
 }

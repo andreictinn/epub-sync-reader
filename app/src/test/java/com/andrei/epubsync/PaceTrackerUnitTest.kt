@@ -105,7 +105,7 @@ class PaceTrackerUnitTest {
         override suspend fun deletePositionsByHashes(bookHashes: List<String>) {}
         override suspend fun getPendingSyncBooks(): List<BookEntity> = emptyList()
         override suspend fun updateCoverCachePath(bookHash: String, coverCachePath: String) {}
-        override suspend fun updateEstimatedTotalWords(bookHash: String, estimatedTotalWords: Int, updatedAtEpochMs: Long) {}
+        override suspend fun updateEstimatedTotalWords(bookHash: String, estimatedTotalWords: Int) {}
         override suspend fun markBooksSynced(bookHashes: List<String>) {}
         override suspend fun updateFinishedStatus(
             bookHash: String,
@@ -151,8 +151,7 @@ class PaceTrackerUnitTest {
         override suspend fun updateSuggestedGenres(bookHash: String, suggestedGenresJson: String?) {}
         override suspend fun markBookStartedIfUnset(
             bookHash: String,
-            startedAtEpochMs: Long,
-            updatedAtEpochMs: Long
+            startedAtEpochMs: Long
         ) {}
         override fun observeAllPositions(): Flow<List<ReadingPositionEntity>> = posFlow
         override suspend fun getAllPositions(): List<ReadingPositionEntity> = emptyList()

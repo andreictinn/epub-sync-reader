@@ -1,5 +1,9 @@
 package com.andrei.epubsync.ui.reader
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
@@ -9,9 +13,12 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
@@ -28,14 +36,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -49,6 +61,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -58,6 +71,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -67,8 +81,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontFamily as ComposeFontFamily
 import androidx.compose.ui.text.font.FontStyle as ComposeFontStyle
 import androidx.compose.ui.text.font.FontWeight as ComposeFontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -87,14 +103,13 @@ import com.andrei.epubsync.analytics.PaceDisplayStyle
 import com.andrei.epubsync.analytics.PaceForecastEngine
 import com.andrei.epubsync.analytics.PacePlannerPrefsState
 import com.andrei.epubsync.analytics.ReadingPaceTracker
-import java.time.LocalDate
 import com.andrei.epubsync.data.db.AnnotationEntity
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.LibraryDao
 import com.andrei.epubsync.data.db.ReadingSessionEntity
 import com.andrei.epubsync.data.model.BookRatingTags
+import com.andrei.epubsync.data.scanner.LibraryScanner
 import com.andrei.epubsync.diagnostics.DiagnosticsLogger
-import com.andrei.epubsync.ui.library.QuickRateSheet
 import com.andrei.epubsync.reader.BookCompletionDetector
 import com.andrei.epubsync.reader.BookPageIndex
 import com.andrei.epubsync.reader.ReaderFontChoice
@@ -106,9 +121,14 @@ import com.andrei.epubsync.reader.ReadingLayoutMode
 import com.andrei.epubsync.reader.formatChapterPagesRemaining
 import com.andrei.epubsync.reader.formatFooterStats
 import com.andrei.epubsync.reader.formatVerboseMinutesRemaining
+import com.andrei.epubsync.ui.library.QuickRateSheet
+import com.andrei.epubsync.ui.library.launchAllFilesAccessSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.readium.r2.navigator.Decoration
 import org.readium.r2.navigator.epub.EpubNavigatorFactory
@@ -127,15 +147,34 @@ import org.readium.r2.shared.ExperimentalReadiumApi
 import org.readium.r2.shared.publication.Link
 import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.publication.Publication
+import org.readium.r2.shared.publication.services.isRestricted
 import org.readium.r2.shared.publication.services.locateProgression
 import org.readium.r2.shared.publication.services.positionsByReadingOrder
+import org.readium.r2.shared.publication.services.protectionError
+import org.readium.r2.shared.util.AbsoluteUrl
+import org.readium.r2.shared.util.Url
 import org.readium.r2.shared.util.asset.AssetRetriever
+import org.readium.r2.shared.util.data.ReadError
 import org.readium.r2.shared.util.getOrElse
 import org.readium.r2.shared.util.http.DefaultHttpClient
 import org.readium.r2.shared.util.toAbsoluteUrl
 import org.readium.r2.streamer.PublicationOpener
 import org.readium.r2.streamer.parser.DefaultPublicationParser
+import java.io.File
+import java.io.FileNotFoundException
+import java.time.LocalDate
+import java.util.Collections
+import java.util.WeakHashMap
 import kotlin.math.abs
+
+private data class ReaderLoadError(
+    val title: String,
+    val message: String,
+    val technicalDetail: String? = null,
+    val suggestGrantAllFilesAccess: Boolean = false,
+    val suggestRescanLibrary: Boolean = false,
+    val canResetStartPosition: Boolean = false
+)
 
 private data class FlatTocEntry(
     val link: Link,
@@ -188,7 +227,7 @@ private fun buildCustomFontNavigatorConfig(): EpubNavigatorFragment.Configuratio
         }
     }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalReadiumApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalReadiumApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReaderScreen(
     book: BookEntity,
@@ -199,6 +238,8 @@ fun ReaderScreen(
     positionRepo: ReaderPositionRepository,
     paceTracker: ReadingPaceTracker,
     appScope: CoroutineScope,
+    scanner: LibraryScanner? = null,
+    onRescanLibrary: () -> Unit = {},
     readerLevel: Int = 1,
     gamificationEnabled: Boolean = true,
     pacePlannerPrefs: PacePlannerPrefsState = PacePlannerPrefsState(),
@@ -214,41 +255,53 @@ fun ReaderScreen(
     val activity = context as? FragmentActivity
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val systemDarkTheme = isSystemInDarkTheme()
+    val latestSystemDarkTheme by rememberUpdatedState(systemDarkTheme)
 
     val prefsStore = remember { ReaderPrefsStore(context) }
     var prefsState by remember { mutableStateOf(prefsStore.load()) }
-    var showChrome by remember { mutableStateOf(false) }
-    var showTocSheet by remember { mutableStateOf(false) }
-    var showAnnotationsSheet by remember { mutableStateOf(false) }
-    var showRhythmSheet by remember { mutableStateOf(false) }
+    var showChrome by remember(book.bookHash) { mutableStateOf(false) }
+    var showTocSheet by remember(book.bookHash) { mutableStateOf(false) }
+    var showAnnotationsSheet by remember(book.bookHash) { mutableStateOf(false) }
+    var showRhythmSheet by remember(book.bookHash) { mutableStateOf(false) }
     var activeAnchorMinutes by remember(book.bookHash) { mutableStateOf<Int?>(null) }
     var completedAnchorMessage by remember(book.bookHash) { mutableStateOf<String?>(null) }
     var showEndOfBookRateSheet by remember(book.bookHash) { mutableStateOf(false) }
     var exitAfterRateSheet by remember(book.bookHash) { mutableStateOf(false) }
-    var statusToast by remember { mutableStateOf<String?>(null) }
+    var statusToast by remember(book.bookHash) { mutableStateOf<String?>(null) }
 
-    var publication by remember { mutableStateOf<Publication?>(null) }
-    var tocEntries by remember { mutableStateOf<List<FlatTocEntry>>(emptyList()) }
-    var pageIndex by remember { mutableStateOf(BookPageIndex.EMPTY) }
-    var bookSessions by remember { mutableStateOf<List<ReadingSessionEntity>>(emptyList()) }
-    var bookTotalWords by remember(book.estimatedTotalWords) { mutableStateOf(book.estimatedTotalWords) }
-    var initialLocator by remember { mutableStateOf<Locator?>(null) }
-    var currentLocator by remember { mutableStateOf<Locator?>(null) }
-    var progression by remember { mutableDoubleStateOf(0.0) }
-    var isScrubbingSlider by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var navigatorRef by remember { mutableStateOf<EpubNavigatorFragment?>(null) }
+    var openAttempt by remember(book.bookHash) { mutableIntStateOf(0) }
+    var ignoreSavedLocatorOnOpen by remember(book.bookHash) { mutableStateOf(false) }
+    var loadingStage by remember(book.bookHash) { mutableStateOf("Checking local EPUB file…") }
+    var publication by remember(book.bookHash) { mutableStateOf<Publication?>(null) }
+    var tocEntries by remember(book.bookHash) { mutableStateOf<List<FlatTocEntry>>(emptyList()) }
+    var pageIndex by remember(book.bookHash) { mutableStateOf(BookPageIndex.EMPTY) }
+    var bookSessions by remember(book.bookHash) { mutableStateOf<List<ReadingSessionEntity>>(emptyList()) }
+    var bookTotalWords by remember(book.bookHash, book.estimatedTotalWords) { mutableStateOf(book.estimatedTotalWords) }
+    var initialLocator by remember(book.bookHash) { mutableStateOf<Locator?>(null) }
+    var currentLocator by remember(book.bookHash) { mutableStateOf<Locator?>(null) }
+    var progression by remember(book.bookHash) { mutableDoubleStateOf(0.0) }
+    var isScrubbingSlider by remember(book.bookHash) { mutableStateOf(false) }
+    var readerError by remember(book.bookHash) { mutableStateOf<ReaderLoadError?>(null) }
+    var navigatorRef by remember(book.bookHash) { mutableStateOf<EpubNavigatorFragment?>(null) }
+    var hasRenderedFirstLocation by remember(book.bookHash) { mutableStateOf(false) }
+    var showSlowRenderHint by remember(book.bookHash) { mutableStateOf(false) }
+    var pendingFragmentAttach by remember(book.bookHash) { mutableStateOf(false) }
+    val wiredFragments = remember(book.bookHash) {
+        Collections.newSetFromMap(WeakHashMap<EpubNavigatorFragment, Boolean>())
+    }
 
     val annotations by libraryDao.observeActiveAnnotationsForBook(book.bookHash)
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
-    val containerId = remember { View.generateViewId() }
-    val fragmentTag = remember(book.bookHash) { "epub_nav_${book.bookHash.take(12)}" }
+    val containerId = remember(book.bookHash, openAttempt) { View.generateViewId() }
+    val fragmentTag = remember(book.bookHash, openAttempt) { "epub_nav_${book.bookHash.take(12)}_$openAttempt" }
 
     val shouldHideSystemBars = prefsState.distractionFreeMode &&
         !showChrome &&
         !showTocSheet &&
         !showAnnotationsSheet &&
+        !showRhythmSheet &&
         !showEndOfBookRateSheet
     val latestShouldHideSystemBars by rememberUpdatedState(shouldHideSystemBars)
 
@@ -373,46 +426,430 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(book.bookHash, book.localUri) {
-        val rawUri = book.localUri
-        if (rawUri.isNullOrBlank()) {
-            errorMessage = "No local EPUB file is linked on this device."
+    fun attachOrRecoverNavigatorFragment(activePub: Publication) {
+        val act = activity ?: run {
+            readerError = ReaderLoadError(
+                title = "Unable to Initialize Reader Host",
+                message = "The reader screen could not attach to the Android Fragment host activity."
+            )
+            return
+        }
+        val fm = act.supportFragmentManager
+        if (fm.isDestroyed) return
+        if (fm.isStateSaved) {
+            pendingFragmentAttach = true
+            DiagnosticsLogger.log("WARN", "ReaderScreen", "FragmentManager state saved during attach; deferring to ON_RESUME")
+            return
+        }
+        pendingFragmentAttach = false
+
+        try {
+            val spineHrefs = activePub.readingOrder
+                .mapNotNull { BookPageIndex.normalizeHref(it.href.toString()) }
+                .toSet()
+
+            val navigatorListener = object : EpubNavigatorFragment.Listener {
+                override fun onExternalLinkActivated(url: AbsoluteUrl) {
+                    runCatching {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url.toString()))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(intent)
+                    }
+                }
+
+                override fun onResourceLoadFailed(url: Url, error: ReadError) {
+                    val failedHref = BookPageIndex.normalizeHref(url.toString()) ?: url.toString()
+                    DiagnosticsLogger.log(
+                        "ERROR",
+                        "ReaderScreen",
+                        "Resource load failed in '${book.title}' ($failedHref): ${error.message}"
+                    )
+                    val isSpineChapter = spineHrefs.any { spine ->
+                        failedHref == spine || failedHref.endsWith(spine) || spine.endsWith(failedHref)
+                    }
+                    if (isSpineChapter || !hasRenderedFirstLocation) {
+                        scope.launch {
+                            readerError = ReaderLoadError(
+                                title = "Failed to Render Book Chapter",
+                                message = "Vellum opened the EPUB archive, but failed to load chapter content ($failedHref). The chapter file may be encrypted, corrupted, or no longer readable.",
+                                technicalDetail = "${error.javaClass.simpleName}: ${error.message}",
+                                suggestRescanLibrary = true,
+                                canResetStartPosition = initialLocator != null
+                            )
+                        }
+                    }
+                }
+            }
+
+            val existing = fm.findFragmentByTag(fragmentTag) as? EpubNavigatorFragment
+            val fragment = if (existing != null) {
+                existing
+            } else {
+                val navFactory = EpubNavigatorFactory(activePub)
+                fm.fragmentFactory = navFactory.createFragmentFactory(
+                    initialLocator = initialLocator,
+                    initialPreferences = buildEpubPreferences(prefsState),
+                    listener = navigatorListener,
+                    configuration = buildCustomFontNavigatorConfig()
+                )
+                (fm.fragmentFactory.instantiate(
+                    act.classLoader,
+                    EpubNavigatorFragment::class.java.name
+                ) as EpubNavigatorFragment).also { created ->
+                    fm.beginTransaction()
+                        .replace(containerId, created, fragmentTag)
+                        .commitNowAllowingStateLoss()
+                }
+            }
+
+            navigatorRef = fragment
+
+            if (wiredFragments.add(fragment)) {
+                fragment.addInputListener(
+                    DirectionalNavigationAdapter(navigator = fragment)
+                )
+                fragment.addInputListener(object : InputListener {
+                    override fun onTap(event: TapEvent): Boolean {
+                        statusToast = null
+                        showChrome = !showChrome
+                        return true
+                    }
+                })
+
+                fragment.lifecycleScope.launch {
+                    fragment.currentLocator.collect { loc ->
+                        hasRenderedFirstLocation = true
+                        showSlowRenderHint = false
+                        currentLocator = loc
+                        val updated = loc.locations.totalProgression
+                            ?: loc.locations.progression
+                            ?: progression
+                        progression = updated
+                        paceTracker.onUserInteraction(newProgression = updated)
+                        positionRepo.savePosition(
+                            bookHash = book.bookHash,
+                            locator = loc,
+                            markDirtyForSync = true
+                        )
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            DiagnosticsLogger.log(
+                "ERROR",
+                "ReaderScreen",
+                "Navigator initialization failed for '${book.title}': ${t.javaClass.simpleName}: ${t.message}"
+            )
+            readerError = ReaderLoadError(
+                title = "Reader Engine Failed to Start",
+                message = "Android's WebView / Readium navigator encountered an error while rendering this EPUB. Ensure Android System WebView is enabled and up to date.",
+                technicalDetail = "${t.javaClass.simpleName}: ${t.message ?: "No detail"}",
+                canResetStartPosition = initialLocator != null
+            )
+        }
+    }
+
+    // Watchdog: if publication opened cleanly but WebView hasn't emitted a rendered page within 8s, surface recovery actions
+    LaunchedEffect(publication, readerError, hasRenderedFirstLocation, openAttempt) {
+        showSlowRenderHint = false
+        if (publication != null && readerError == null && !hasRenderedFirstLocation) {
+            delay(8_000L)
+            if (publication != null && readerError == null && !hasRenderedFirstLocation) {
+                DiagnosticsLogger.log(
+                    "WARN",
+                    "ReaderScreen",
+                    "Slow chapter render (>8s) for '${book.title}' (pendingAttach=$pendingFragmentAttach, savedLoc=${initialLocator?.href})"
+                )
+                showSlowRenderHint = true
+            }
+        }
+    }
+
+    LaunchedEffect(book.bookHash, book.localUri, openAttempt) {
+        readerError = null
+        hasRenderedFirstLocation = false
+        showSlowRenderHint = false
+        navigatorRef = null
+        publication?.let { prev ->
+            publication = null
+            runCatching { prev.close() }
+        }
+
+        loadingStage = "Checking local EPUB file…"
+        var resolvedUriStr = book.localUri
+        if (resolvedUriStr.isNullOrBlank()) {
+            loadingStage = "Searching /Books for matching EPUB…"
+            resolvedUriStr = scanner?.tryRelinkBookFile(book)
+        }
+
+        if (resolvedUriStr.isNullOrBlank()) {
+            val missingAllFiles = !LibraryScanner.hasAllFilesAccess()
+            val msg = if (missingAllFiles) {
+                "This book is in your library, but Vellum does not have All Files Access yet to link its .epub file from your device storage."
+            } else {
+                "This book's metadata is synced from your cloud library, but no matching .epub file (SHA-256 ${book.bookHash.take(10)}…) was found in /Books on this device."
+            }
+            DiagnosticsLogger.log("WARN", "ReaderScreen", "Missing localUri for '${book.title}' (allFiles=${!missingAllFiles})")
+            readerError = ReaderLoadError(
+                title = if (missingAllFiles) "Storage Access Needed" else "EPUB File Not Found on Device",
+                message = msg,
+                technicalDetail = "Book hash: ${book.bookHash.take(16)}…",
+                suggestGrantAllFilesAccess = missingAllFiles,
+                suggestRescanLibrary = true
+            )
             return@LaunchedEffect
         }
+
+        var uncommittedPub: Publication? = null
         try {
-            val uri = Uri.parse(rawUri)
+            val preflightError = withContext(Dispatchers.IO) {
+                var activeUri = Uri.parse(resolvedUriStr)
+                when (activeUri.scheme) {
+                    "file" -> {
+                        val path = activeUri.path
+                        val file = if (!path.isNullOrBlank()) File(path) else null
+                        if (file == null || !file.exists()) {
+                            val relinked = scanner?.tryRelinkBookFile(book)
+                            if (relinked != null) {
+                                resolvedUriStr = relinked
+                                activeUri = Uri.parse(relinked)
+                                null
+                            } else {
+                                libraryDao.clearLocalFile(book.bookHash)
+                                libraryDao.deleteCachedFingerprintsByHashes(listOf(book.bookHash))
+                                ReaderLoadError(
+                                    title = "EPUB File Was Moved or Removed",
+                                    message = "The EPUB file is no longer at its last recorded path. If you moved or renamed your books, tap 'Rescan Device & Retry'.",
+                                    technicalDetail = "Missing path: ${path ?: resolvedUriStr}",
+                                    suggestGrantAllFilesAccess = !LibraryScanner.hasAllFilesAccess(),
+                                    suggestRescanLibrary = true
+                                )
+                            }
+                        } else if (file.length() <= 0L) {
+                            ReaderLoadError(
+                                title = "Empty EPUB File (0 Bytes)",
+                                message = "This .epub file is 0 bytes on disk (likely truncated during copy). Re-copy the original EPUB file to /Books.",
+                                technicalDetail = "Path: ${file.absolutePath}"
+                            )
+                        } else if (!file.canRead()) {
+                            val missingPerm = !LibraryScanner.hasAllFilesAccess()
+                            ReaderLoadError(
+                                title = if (missingPerm) "Storage Permission Required" else "Cannot Read EPUB File",
+                                message = if (missingPerm) {
+                                    "Android blocked direct file read access. Enable 'All Files Access' for Vellum so it can open books in /Books."
+                                } else {
+                                    "The EPUB file exists on disk, but Android denied read access (check if removable SD storage is mounted)."
+                                },
+                                technicalDetail = "Path: ${file.absolutePath}",
+                                suggestGrantAllFilesAccess = missingPerm,
+                                suggestRescanLibrary = true
+                            )
+                        } else {
+                            null
+                        }
+                    }
+
+                    "content" -> {
+                        try {
+                            val afd = context.contentResolver.openAssetFileDescriptor(activeUri, "r")
+                            if (afd == null) {
+                                ReaderLoadError(
+                                    title = "Unable to Open Folder Document",
+                                    message = "Android's storage provider returned an empty stream for this EPUB. Re-select your Books folder in Library.",
+                                    technicalDetail = "URI: $resolvedUriStr",
+                                    suggestRescanLibrary = true
+                                )
+                            } else {
+                                afd.close()
+                                null
+                            }
+                        } catch (se: SecurityException) {
+                            ReaderLoadError(
+                                title = "Folder Permission Expired",
+                                message = "Android revoked folder read permission for this EPUB. Return to Library and re-pick your Books folder (or enable Whole-Device Auto-Scan).",
+                                technicalDetail = "SecurityException: ${se.message}",
+                                suggestGrantAllFilesAccess = !LibraryScanner.hasAllFilesAccess()
+                            )
+                        } catch (fnf: FileNotFoundException) {
+                            libraryDao.clearLocalFile(book.bookHash)
+                            libraryDao.deleteCachedFingerprintsByHashes(listOf(book.bookHash))
+                            ReaderLoadError(
+                                title = "EPUB File Missing from Folder",
+                                message = "This EPUB document no longer exists in the selected folder.",
+                                technicalDetail = "URI: $resolvedUriStr",
+                                suggestRescanLibrary = true
+                            )
+                        }
+                    }
+
+                    else -> null
+                }
+            }
+
+            if (preflightError != null) {
+                DiagnosticsLogger.log("ERROR", "ReaderScreen", "${preflightError.title} for '${book.title}': ${preflightError.technicalDetail}")
+                readerError = preflightError
+                return@LaunchedEffect
+            }
+
+            loadingStage = "Opening EPUB archive…"
+            val uri = Uri.parse(resolvedUriStr)
             val url = uri.toAbsoluteUrl()
             if (url == null) {
-                errorMessage = "Invalid book URI: $rawUri"
+                readerError = ReaderLoadError(
+                    title = "Invalid Book URI",
+                    message = "The stored file address for this EPUB could not be parsed.",
+                    technicalDetail = "URI: $resolvedUriStr",
+                    suggestRescanLibrary = true
+                )
                 return@LaunchedEffect
             }
 
-            val httpClient = DefaultHttpClient()
-            val assetRetriever = AssetRetriever(context.contentResolver, httpClient)
-            val asset = assetRetriever.retrieve(url).getOrElse { err ->
-                errorMessage = "Failed to open EPUB file: ${err.message}"
-                DiagnosticsLogger.log("ERROR", "ReaderScreen", "Asset error for ${book.title}: ${err.message}")
+            val openOutcome = withContext(Dispatchers.IO) {
+                val httpClient = DefaultHttpClient()
+                val assetRetriever = AssetRetriever(context.contentResolver, httpClient)
+                val asset = assetRetriever.retrieve(url).getOrElse { err ->
+                    return@withContext Pair<Publication?, ReaderLoadError?>(
+                        null,
+                        ReaderLoadError(
+                            title = "Failed to Open EPUB File",
+                            message = "Vellum could not read the EPUB file container. Verify the file is a valid .epub archive and storage permissions are enabled.",
+                            technicalDetail = "${err.javaClass.simpleName}: ${err.message} ($resolvedUriStr)",
+                            suggestGrantAllFilesAccess = !LibraryScanner.hasAllFilesAccess(),
+                            suggestRescanLibrary = true
+                        )
+                    )
+                }
+
+                val parser = DefaultPublicationParser(
+                    context = context,
+                    httpClient = httpClient,
+                    assetRetriever = assetRetriever,
+                    pdfFactory = null
+                )
+                val opener = PublicationOpener(publicationParser = parser)
+                val pub = opener.open(asset, allowUserInteraction = true).getOrElse { err ->
+                    runCatching { asset.close() }
+                    return@withContext Pair<Publication?, ReaderLoadError?>(
+                        null,
+                        ReaderLoadError(
+                            title = "Failed to Parse EPUB Format",
+                            message = "This file could not be parsed as a valid EPUB book. The ZIP archive or OPF package metadata may be corrupted.",
+                            technicalDetail = "${err.javaClass.simpleName}: ${err.message}",
+                            suggestRescanLibrary = true
+                        )
+                    )
+                }
+
+                if (pub.isRestricted) {
+                    val protMsg = pub.protectionError?.message ?: "Encrypted / DRM-restricted content"
+                    runCatching { pub.close() }
+                    return@withContext Pair<Publication?, ReaderLoadError?>(
+                        null,
+                        ReaderLoadError(
+                            title = "DRM-Protected EPUB",
+                            message = "This EPUB is locked with Digital Rights Management (DRM) and cannot be opened. Only DRM-free EPUB files can be rendered.",
+                            technicalDetail = protMsg
+                        )
+                    )
+                }
+
+                if (pub.readingOrder.isEmpty()) {
+                    runCatching { pub.close() }
+                    return@withContext Pair<Publication?, ReaderLoadError?>(
+                        null,
+                        ReaderLoadError(
+                            title = "No Readable Chapters in EPUB",
+                            message = "The EPUB archive opened, but its spine contains 0 readable chapters.",
+                            technicalDetail = "URI: $resolvedUriStr"
+                        )
+                    )
+                }
+
+                // Probe the first chapter stream upfront to catch encrypted/corrupt ZIP entries before WebView mounts
+                val firstLink = pub.readingOrder.first()
+                val firstResource = pub.get(firstLink)
+                val probeErr: ReadError? = if (firstResource != null) {
+                    try {
+                        var failure: ReadError? = null
+                        firstResource.read(range = 0L until 64L).getOrElse { readErr ->
+                            failure = readErr
+                            ByteArray(0)
+                        }
+                        failure
+                    } finally {
+                        runCatching { firstResource.close() }
+                    }
+                } else {
+                    null
+                }
+                if (probeErr != null) {
+                    runCatching { pub.close() }
+                    return@withContext Pair<Publication?, ReaderLoadError?>(
+                        null,
+                        ReaderLoadError(
+                            title = "Unreadable or Encrypted Chapter Data",
+                            message = "The EPUB metadata opened, but chapter '${firstLink.href}' could not be decoded. The file may use unsupported DRM encryption or have a damaged ZIP entry.",
+                            technicalDetail = "${probeErr.javaClass.simpleName}: ${probeErr.message}"
+                        )
+                    )
+                }
+
+                Pair<Publication?, ReaderLoadError?>(pub, null)
+            }
+
+            val openErr = openOutcome.second
+            if (openErr != null) {
+                DiagnosticsLogger.log("ERROR", "ReaderScreen", "${openErr.title} for '${book.title}': ${openErr.technicalDetail}")
+                readerError = openErr
                 return@LaunchedEffect
             }
 
-            val parser = DefaultPublicationParser(
-                context = context,
-                httpClient = httpClient,
-                assetRetriever = assetRetriever,
-                pdfFactory = null
-            )
-            val opener = PublicationOpener(publicationParser = parser)
-            val pub = opener.open(asset, allowUserInteraction = true).getOrElse { err ->
-                asset.close()
-                errorMessage = "Failed to parse EPUB: ${err.message}"
-                DiagnosticsLogger.log("ERROR", "ReaderScreen", "Parse error for ${book.title}: ${err.message}")
-                return@LaunchedEffect
+            val pub = openOutcome.first!!
+            uncommittedPub = pub
+
+            loadingStage = "Indexing pages & restoring position…"
+            val (builtPageIndex, validatedLocator, loadedSessions) = withContext(Dispatchers.IO) {
+                val idx = runCatching {
+                    BookPageIndex.fromPositionsByReadingOrder(pub.positionsByReadingOrder())
+                }.getOrDefault(BookPageIndex.EMPTY)
+
+                val rawSaved = if (ignoreSavedLocatorOnOpen) {
+                    null
+                } else {
+                    positionRepo.loadSavedLocator(book.bookHash)
+                }
+
+                val resolvedSaved = if (rawSaved != null) {
+                    val savedClean = BookPageIndex.normalizeHref(rawSaved.href.toString())
+                    val matchesSpine = savedClean != null && pub.readingOrder.any { link ->
+                        val linkClean = BookPageIndex.normalizeHref(link.href.toString())
+                        linkClean != null && (
+                            linkClean == savedClean ||
+                                linkClean.endsWith(savedClean) ||
+                                savedClean.endsWith(linkClean)
+                            )
+                    }
+                    if (matchesSpine) {
+                        rawSaved
+                    } else {
+                        val fallbackProg = (rawSaved.locations.totalProgression ?: rawSaved.locations.progression ?: 0.0)
+                            .coerceIn(0.0, 1.0)
+                        DiagnosticsLogger.log(
+                            "WARN",
+                            "ReaderScreen",
+                            "Saved locator '${rawSaved.href}' not in spine for '${book.title}'; falling back to progression ${"%.2f".format(fallbackProg)}"
+                        )
+                        if (fallbackProg > 0.0) pub.locateProgression(fallbackProg) else null
+                    }
+                } else {
+                    null
+                }
+
+                val sessions = libraryDao.getSessionsForBook(book.bookHash)
+                Triple(idx, resolvedSaved, sessions)
             }
 
-            // Build deterministic page index from Readium's 1,024-byte text blocks (~180 words per position)
-            val builtPageIndex = runCatching {
-                BookPageIndex.fromPositionsByReadingOrder(pub.positionsByReadingOrder())
-            }.getOrDefault(BookPageIndex.EMPTY)
             pageIndex = builtPageIndex
 
             val resolvedWords = bookTotalWords ?: if (builtPageIndex.totalPages > 0) {
@@ -423,21 +860,25 @@ fun ReaderScreen(
 
             if (resolvedWords != null && book.estimatedTotalWords == null) {
                 bookTotalWords = resolvedWords
-                libraryDao.updateEstimatedTotalWords(
-                    bookHash = book.bookHash,
-                    estimatedTotalWords = resolvedWords,
-                    updatedAtEpochMs = System.currentTimeMillis()
-                )
+                withContext(Dispatchers.IO) {
+                    libraryDao.updateEstimatedTotalWords(
+                        bookHash = book.bookHash,
+                        estimatedTotalWords = resolvedWords
+                    )
+                }
             }
 
-            val saved = positionRepo.loadSavedLocator(book.bookHash)
-            val startProg = saved?.locations?.totalProgression ?: saved?.locations?.progression ?: 0.0
-            initialLocator = saved
-            currentLocator = saved
+            val startProg = validatedLocator?.locations?.totalProgression
+                ?: validatedLocator?.locations?.progression
+                ?: 0.0
+            initialLocator = validatedLocator
+            currentLocator = validatedLocator
             progression = startProg
             tocEntries = flattenToc(pub.tableOfContents)
-            bookSessions = libraryDao.getSessionsForBook(book.bookHash)
+            bookSessions = loadedSessions
+            loadingStage = "Rendering chapter…"
             publication = pub
+            uncommittedPub = null
             paceTracker.startSession(
                 bookHash = book.bookHash,
                 currentProgression = startProg,
@@ -445,9 +886,18 @@ fun ReaderScreen(
                 bookEstimatedTotalWords = resolvedWords
             )
             DiagnosticsLogger.log("INFO", "ReaderScreen", "Opened '${book.title}' (${book.bookHash.take(8)}) words=${resolvedWords ?: -1}")
-        } catch (e: Exception) {
-            errorMessage = "Reader error: ${e.message}"
-            DiagnosticsLogger.log("ERROR", "ReaderScreen", "Exception opening '${book.title}': ${e.message}")
+        } catch (ce: CancellationException) {
+            uncommittedPub?.let { runCatching { it.close() } }
+            throw ce
+        } catch (e: Throwable) {
+            uncommittedPub?.let { runCatching { it.close() } }
+            readerError = ReaderLoadError(
+                title = "Unexpected Reader Error",
+                message = "An unexpected error occurred while opening '${book.title}'.",
+                technicalDetail = "${e.javaClass.simpleName}: ${e.message ?: "Unknown error"}",
+                suggestRescanLibrary = true
+            )
+            DiagnosticsLogger.log("ERROR", "ReaderScreen", "Exception opening '${book.title}': ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
@@ -473,6 +923,10 @@ fun ReaderScreen(
                             controller.show(WindowInsetsCompat.Type.systemBars())
                         }
                     }
+                    val activePub = publication
+                    if (pendingFragmentAttach && activePub != null && readerError == null) {
+                        attachOrRecoverNavigatorFragment(activePub)
+                    }
                 }
                 Lifecycle.Event.ON_STOP -> {
                     flushBookmarkAndEndSession(triggerRemoteSync = true, refreshBookSessions = true)
@@ -483,7 +937,7 @@ fun ReaderScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            // Restore window flags, brightness, and system bars on exit
+            // Restore window flags, brightness, and system bars matching app light/dark theme on exit
             activity?.window?.let { win ->
                 win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 val lp = win.attributes
@@ -491,8 +945,8 @@ fun ReaderScreen(
                 win.attributes = lp
                 val controller = WindowCompat.getInsetsController(win, view)
                 controller.show(WindowInsetsCompat.Type.systemBars())
-                controller.isAppearanceLightStatusBars = true
-                controller.isAppearanceLightNavigationBars = true
+                controller.isAppearanceLightStatusBars = !latestSystemDarkTheme
+                controller.isAppearanceLightNavigationBars = !latestSystemDarkTheme
             }
             val fm = activity?.supportFragmentManager
             val existingFrag = fm?.findFragmentByTag(fragmentTag)
@@ -708,6 +1162,7 @@ fun ReaderScreen(
             }
             showTocSheet -> showTocSheet = false
             showAnnotationsSheet -> showAnnotationsSheet = false
+            showRhythmSheet -> showRhythmSheet = false
             showChrome -> showChrome = false
             else -> requestExitReader()
         }
@@ -719,23 +1174,183 @@ fun ReaderScreen(
             .background(prefsState.theme.surfaceColor)
     ) {
         when {
-            errorMessage != null -> {
+            readerError != null -> {
+                val err = readerError!!
+                var copiedLogs by remember(err) { mutableStateOf(false) }
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .systemBarsPadding()
+                        .verticalScroll(rememberScrollState())
                         .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Text(errorMessage!!, color = prefsState.theme.contentColor)
-                    Spacer(Modifier.height(12.dp))
-                    Button(onClick = onBack) { Text("Back to Library") }
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = prefsState.theme.chromeBgColor
+                        ),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = err.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = ComposeFontWeight.Bold,
+                                        color = prefsState.theme.chromeFgColor
+                                    )
+                                    Text(
+                                        text = book.title,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = prefsState.theme.chromeFgColor.copy(alpha = 0.72f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = err.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = prefsState.theme.chromeFgColor
+                            )
+
+                            err.technicalDetail?.takeIf { it.isNotBlank() }?.let { detail ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = prefsState.theme.surfaceColor.copy(alpha = 0.7f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = detail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = ComposeFontFamily.Monospace,
+                                        color = prefsState.theme.contentColor.copy(alpha = 0.85f),
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (err.suggestGrantAllFilesAccess && !LibraryScanner.hasAllFilesAccess()) {
+                                    Button(
+                                        onClick = { launchAllFilesAccessSettings(context) }
+                                    ) {
+                                        Text("Enable All Files Access")
+                                    }
+                                }
+                                if (err.canResetStartPosition) {
+                                    Button(
+                                        onClick = {
+                                            ignoreSavedLocatorOnOpen = true
+                                            openAttempt++
+                                        }
+                                    ) {
+                                        Text("Open from Chapter 1")
+                                    }
+                                }
+                                if (err.suggestRescanLibrary) {
+                                    Button(
+                                        onClick = {
+                                            scope.launch {
+                                                onRescanLibrary()
+                                                openAttempt++
+                                            }
+                                        }
+                                    ) {
+                                        Text("Rescan Device & Retry")
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { openAttempt++ },
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            contentColor = prefsState.theme.chromeFgColor
+                                        )
+                                    ) {
+                                        Text("Retry")
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(
+                                            ClipData.newPlainText("vellum_reader_error", DiagnosticsLogger.exportText())
+                                        )
+                                        copiedLogs = true
+                                    },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = prefsState.theme.chromeFgColor
+                                    )
+                                ) {
+                                    Text(if (copiedLogs) "Copied Logs" else "Copy Diagnostics")
+                                }
+                                OutlinedButton(
+                                    onClick = onBack,
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = prefsState.theme.chromeFgColor
+                                    )
+                                ) {
+                                    Text("Back to Library")
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
             publication == null || activity == null -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .systemBarsPadding()
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = prefsState.theme.contentColor
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        text = book.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = ComposeFontWeight.SemiBold,
+                        color = prefsState.theme.contentColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (activity == null) "Waiting for reader host activity…" else loadingStage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = prefsState.theme.contentColor.copy(alpha = 0.72f),
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    TextButton(onClick = onBack) {
+                        Text("Cancel", color = prefsState.theme.contentColor.copy(alpha = 0.8f))
+                    }
                 }
             }
 
@@ -752,72 +1367,88 @@ fun ReaderScreen(
                         .systemBarsPadding()
                         .padding(bottom = 24.dp)
                 }
-                AndroidView(
-                    modifier = readerModifier,
-                    factory = { ctx ->
-                        FragmentContainerView(ctx).apply {
-                            id = containerId
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
+                androidx.compose.runtime.key(book.bookHash, openAttempt) {
+                    AndroidView(
+                        modifier = readerModifier,
+                        factory = { ctx ->
+                            FragmentContainerView(ctx).apply {
+                                id = containerId
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+
+                                doOnAttach {
+                                    attachOrRecoverNavigatorFragment(activePub)
+                                }
+                            }
+                        }
+                    )
+                }
+
+                // Slow-render watchdog recovery card if WebView takes >8s without emitting a rendered page
+                AnimatedVisibility(
+                    visible = showSlowRenderHint && !hasRenderedFirstLocation && readerError == null,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(24.dp)
+                ) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = prefsState.theme.chromeBgColor.copy(alpha = 0.98f)
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Chapter is taking longer than expected to render",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = ComposeFontWeight.SemiBold,
+                                color = prefsState.theme.chromeFgColor
                             )
-
-                            doOnAttach {
-                                val fm = activity.supportFragmentManager
-                                if (fm.isDestroyed || fm.isStateSaved) return@doOnAttach
-
-                                val existing = fm.findFragmentByTag(fragmentTag) as? EpubNavigatorFragment
-                                val fragment = if (existing != null) {
-                                    existing
-                                } else {
-                                    val navFactory = EpubNavigatorFactory(activePub)
-                                    fm.fragmentFactory = navFactory.createFragmentFactory(
-                                        initialLocator = initialLocator,
-                                        initialPreferences = buildEpubPreferences(prefsState),
-                                        configuration = buildCustomFontNavigatorConfig()
-                                    )
-                                    (fm.fragmentFactory.instantiate(
-                                        activity.classLoader,
-                                        EpubNavigatorFragment::class.java.name
-                                    ) as EpubNavigatorFragment).also { created ->
-                                        fm.beginTransaction()
-                                            .replace(containerId, created, fragmentTag)
-                                            .commitNowAllowingStateLoss()
+                            Text(
+                                text = "If a synced reading position didn't match this EPUB's layout, try opening from Chapter 1 or retrying.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = prefsState.theme.chromeFgColor.copy(alpha = 0.8f)
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (initialLocator != null && !ignoreSavedLocatorOnOpen) {
+                                    Button(
+                                        onClick = {
+                                            ignoreSavedLocatorOnOpen = true
+                                            openAttempt++
+                                        }
+                                    ) {
+                                        Text("Open from Chapter 1")
                                     }
                                 }
-
-                                navigatorRef = fragment
-
-                                fragment.addInputListener(
-                                    DirectionalNavigationAdapter(navigator = fragment)
-                                )
-                                fragment.addInputListener(object : InputListener {
-                                    override fun onTap(event: TapEvent): Boolean {
-                                        statusToast = null
-                                        showChrome = !showChrome
-                                        return true
-                                    }
-                                })
-
-                                fragment.lifecycleScope.launch {
-                                    fragment.currentLocator.collect { loc ->
-                                        currentLocator = loc
-                                        val updated = loc.locations.totalProgression
-                                            ?: loc.locations.progression
-                                            ?: progression
-                                        progression = updated
-                                        paceTracker.onUserInteraction(newProgression = updated)
-                                        positionRepo.savePosition(
-                                            bookHash = book.bookHash,
-                                            locator = loc,
-                                            markDirtyForSync = true
-                                        )
-                                    }
+                                OutlinedButton(
+                                    onClick = { openAttempt++ },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = prefsState.theme.chromeFgColor
+                                    )
+                                ) {
+                                    Text("Retry")
+                                }
+                                OutlinedButton(
+                                    onClick = onBack,
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = prefsState.theme.chromeFgColor
+                                    )
+                                ) {
+                                    Text("Back to Library")
                                 }
                             }
                         }
                     }
-                )
+                }
 
                 // Subtle passive 1-line reading footer along the bottom safe area (hidden in distraction-free mode)
                 if (!prefsState.distractionFreeMode) {

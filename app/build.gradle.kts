@@ -15,8 +15,8 @@ android {
         applicationId = "com.andrei.epubsync"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.4.0"
+        versionCode = 6
+        versionName = "0.4.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appLabel"] = "Vellum"
@@ -50,9 +50,8 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug"
-            manifestPlaceholders["appLabel"] = "Vellum Debug"
+            // Keep applicationId = "com.andrei.epubsync" ("Vellum") so USB and GitHub OTA builds
+            // upgrade installed devices in place without losing All Files Access, Room DB, or Gist sync.
         }
         release {
             isMinifyEnabled = true

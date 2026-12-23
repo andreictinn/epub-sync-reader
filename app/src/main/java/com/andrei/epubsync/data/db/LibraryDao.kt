@@ -38,15 +38,13 @@ interface LibraryDao {
         """
         UPDATE books
         SET estimatedTotalWords = :estimatedTotalWords,
-            updatedAtEpochMs = :updatedAtEpochMs,
             needsSync = 1
         WHERE bookHash = :bookHash
         """
     )
     suspend fun updateEstimatedTotalWords(
         bookHash: String,
-        estimatedTotalWords: Int,
-        updatedAtEpochMs: Long
+        estimatedTotalWords: Int
     )
 
     @Query("UPDATE books SET needsSync = 0 WHERE bookHash IN (:bookHashes)")
@@ -167,16 +165,14 @@ interface LibraryDao {
     @Query(
         """
         UPDATE books
-        SET startedAtEpochMs = COALESCE(startedAtEpochMs, :startedAtEpochMs),
-            updatedAtEpochMs = :updatedAtEpochMs,
+        SET startedAtEpochMs = :startedAtEpochMs,
             needsSync = 1
-        WHERE bookHash = :bookHash
+        WHERE bookHash = :bookHash AND startedAtEpochMs IS NULL
         """
     )
     suspend fun markBookStartedIfUnset(
         bookHash: String,
-        startedAtEpochMs: Long,
-        updatedAtEpochMs: Long
+        startedAtEpochMs: Long
     )
 
     @Query("SELECT * FROM reading_positions")

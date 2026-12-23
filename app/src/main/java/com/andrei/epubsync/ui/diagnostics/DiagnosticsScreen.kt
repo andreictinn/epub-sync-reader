@@ -55,6 +55,7 @@ fun DiagnosticsScreen(
     syncPrefsStore: SyncPrefsStore,
     syncEngine: SyncEngine,
     onUpdateDeviceLabel: (String) -> Unit = {},
+    onRestoreTrashedAndRescan: ((onRestored: (Int) -> Unit) -> Unit)? = null,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -223,18 +224,39 @@ fun DiagnosticsScreen(
                             text = "Local DB: $bookCount books indexed, $sessionCount reading sessions logged",
                             style = MaterialTheme.typography.bodySmall
                         )
-                        if (tombstoneCount > 0) {
-                            Spacer(Modifier.height(4.dp))
-                            OutlinedButton(
-                                onClick = {
-                                    syncPrefsStore.clearTombstoneBookHashes()
-                                    tombstoneCount = 0
-                                    DiagnosticsLogger.log("INFO", "Diagnostics", "Cleared deleted-book tombstones")
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedButton(
+                            enabled = !isSyncing,
+                            onClick = {
+                                syncPrefsStore.clearTombstoneBookHashes()
+                                tombstoneCount = 0
+                                DiagnosticsLogger.log("INFO", "Diagnostics", "Cleared deleted-book tombstones and queued remote reset")
+                                if (onRestoreTrashedAndRescan != null) {
+                                    onRestoreTrashedAndRescan { restoredFiles ->
+                                        bannerText = if (restoredFiles > 0) {
+                                            "Restored $restoredFiles EPUB(s) from /Books/.trash and reset deleted-book history"
+                                        } else {
+                                            "Cleared deleted-book history across local & synced state"
+                                        }
+                                        if (syncConfig.isConfigured) {
+                                            scope.launch { syncEngine.syncNow(forcePushEvenIfClean = true) }
+                                        }
+                                    }
+                                } else {
                                     bannerText = "Cleared deleted-book history (previously deleted EPUBs can be re-imported)"
+                                    if (syncConfig.isConfigured) {
+                                        scope.launch { syncEngine.syncNow(forcePushEvenIfClean = true) }
+                                    }
                                 }
-                            ) {
-                                Text("Reset Deleted-Book History ($tombstoneCount)")
                             }
+                        ) {
+                            Text(
+                                if (tombstoneCount > 0) {
+                                    "Reset Deleted-Book History & Restore Trash ($tombstoneCount)"
+                                } else {
+                                    "Restore Books from /Books/.trash"
+                                }
+                            )
                         }
                     }
                 }

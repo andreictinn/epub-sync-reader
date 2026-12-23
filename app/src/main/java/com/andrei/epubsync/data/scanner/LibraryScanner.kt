@@ -80,6 +80,101 @@ class LibraryScanner(
     }
 
     /**
+     * Restores any EPUB files currently held in /Books/.trash back into /Books so resetting
+     * deleted-book history can immediately re-index them.
+     */
+    suspend fun restoreTrashedBooks(): Int = withContext(Dispatchers.IO) {
+        if (!hasAllFilesAccess()) return@withContext 0
+        val primaryRoot = Environment.getExternalStorageDirectory() ?: return@withContext 0
+        val canonicalBooksDir = resolveCanonicalBooksDir(primaryRoot)
+        val trashDir = File(canonicalBooksDir, ".trash")
+        if (!trashDir.exists() || !trashDir.isDirectory) return@withContext 0
+
+        var restored = 0
+        val suffixRegex = Regex("_[0-9a-fA-F]{8}$")
+        trashDir.listFiles()?.forEach { trashed ->
+            if (!trashed.isFile || !trashed.name.endsWith(".epub", ignoreCase = true)) return@forEach
+            val cleanStem = trashed.nameWithoutExtension.replace(suffixRegex, "").ifBlank {
+                trashed.nameWithoutExtension
+            }
+            var dest = File(canonicalBooksDir, "$cleanStem.epub")
+            if (dest.exists()) {
+                dest = File(canonicalBooksDir, trashed.name)
+            }
+            val moved = if (trashed.renameTo(dest)) {
+                true
+            } else {
+                runCatching {
+                    trashed.copyTo(dest, overwrite = false)
+                    trashed.delete()
+                }.getOrDefault(false)
+            }
+            if (moved) restored++
+        }
+        if (restored > 0) {
+            DiagnosticsLogger.log("INFO", tag, "Restored $restored EPUB file(s) from /Books/.trash to /Books")
+        }
+        restored
+    }
+
+    /**
+     * Fast on-demand self-heal when opening a book whose localUri is null or stale:
+     * searches /Books across storage roots (checking matching fileSizeBytes first to avoid hashing
+     * unrelated files) for an EPUB matching [book.bookHash], updates Room, and returns its URI.
+     */
+    suspend fun tryRelinkBookFile(book: BookEntity): String? = withContext(Dispatchers.IO) {
+        if (!hasAllFilesAccess()) return@withContext null
+        val candidates = mutableListOf<File>()
+        for (root in discoverStorageRoots()) {
+            val booksDir = listOf(File(root, "Books"), File(root, "books")).firstOrNull { it.exists() && it.isDirectory }
+            if (booksDir != null) {
+                walkForEpubs(root = booksDir, current = booksDir, sink = candidates, depth = 0, maxDepth = 4)
+            }
+        }
+        if (candidates.isEmpty()) return@withContext null
+
+        val expectedSize = book.fileSizeBytes?.takeIf { it > 0L }
+        val ordered = if (expectedSize != null) {
+            val (exactSize, others) = candidates.partition { it.length() == expectedSize }
+            exactSize + others
+        } else {
+            candidates
+        }
+
+        for (file in ordered) {
+            val hash = runCatching { EpubHasher.sha256File(file) }.getOrNull() ?: continue
+            if (hash == book.bookHash) {
+                val fileUri = Uri.fromFile(file)
+                val uriStr = fileUri.toString()
+                val latest = libraryDao.getBookByHash(book.bookHash) ?: book
+                val coverPath = if (EpubCoverCache.hasValidCachedEntry(latest.coverCachePath)) {
+                    latest.coverCachePath
+                } else {
+                    EpubCoverCache.extractAndCacheCover(context, hash, fileUri)
+                }
+                libraryDao.upsertBook(
+                    latest.copy(
+                        localUri = uriStr,
+                        coverCachePath = coverPath,
+                        fileSizeBytes = file.length()
+                    )
+                )
+                libraryDao.upsertCachedFingerprint(
+                    FileFingerprintCacheEntity(
+                        uriString = uriStr,
+                        fileSizeBytes = file.length(),
+                        lastModifiedEpochMs = file.lastModified(),
+                        bookHash = hash
+                    )
+                )
+                DiagnosticsLogger.log("INFO", tag, "Auto-relinked '${book.title}' to ${file.absolutePath}")
+                return@withContext uriStr
+            }
+        }
+        null
+    }
+
+    /**
      * Scans all shared storage volumes (internal + external microSD), moves stray EPUBs into
      * /Books, moves exact or alternate-edition duplicates safely into /Books/.trash (30-day
      * retention, never hard-deleting immediately), and tombstones duplicate hashes across sync.
@@ -305,11 +400,27 @@ class LibraryScanner(
             addTombstoneHashes(newlyTombstoned)
         }
 
+        // 3. Reconcile stale file:// localUris whose underlying file was removed or renamed outside Vellum
+        var clearedStale = 0
+        for ((hash, existing) in existingBooksByHash) {
+            if (hash in activeHashes) continue
+            val rawUri = existing.localUri ?: continue
+            val parsed = runCatching { Uri.parse(rawUri) }.getOrNull() ?: continue
+            if (parsed.scheme == "file") {
+                val path = parsed.path
+                if (path.isNullOrBlank() || !File(path).exists()) {
+                    libraryDao.clearLocalFile(hash)
+                    libraryDao.deleteCachedFingerprintsByHashes(listOf(hash))
+                    clearedStale++
+                }
+            }
+        }
+
         val elapsed = System.currentTimeMillis() - startMs
         DiagnosticsLogger.log(
             "INFO",
             tag,
-            "Whole-device scan in ${elapsed}ms: indexed=$indexed, cached=$skipped, consolidated=$consolidated, trashedDups=$movedToTrash"
+            "Whole-device scan in ${elapsed}ms: indexed=$indexed, cached=$skipped, consolidated=$consolidated, trashedDups=$movedToTrash, clearedStale=$clearedStale"
         )
         ScanSummary(
             indexedCount = indexed,
@@ -453,6 +564,8 @@ class LibraryScanner(
         var indexed = 0
         var skipped = 0
         var failed = 0
+        val discoveredUriStrings = discovered.mapTo(HashSet()) { it.uri.toString() }
+        val activeHashes = HashSet<String>()
 
         for (doc in discovered) {
             try {
@@ -468,6 +581,7 @@ class LibraryScanner(
                         if (existing.localUri != uriStr) {
                             libraryDao.upsertBook(existing.copy(localUri = uriStr))
                         }
+                        activeHashes.add(cached.bookHash)
                         skipped++
                         continue
                     }
@@ -519,10 +633,30 @@ class LibraryScanner(
                         bookHash = hash
                     )
                 )
+                activeHashes.add(hash)
                 indexed++
             } catch (e: Exception) {
                 failed++
                 DiagnosticsLogger.log("WARN", tag, "Failed indexing '${doc.displayName}': ${e.message}")
+            }
+        }
+
+        // Reconcile stale SAF content:// URIs whose files are no longer readable
+        for (book in libraryDao.getAllBooks()) {
+            if (book.bookHash in activeHashes) continue
+            val rawUri = book.localUri ?: continue
+            if (rawUri in discoveredUriStrings) continue
+            val parsed = runCatching { Uri.parse(rawUri) }.getOrNull() ?: continue
+            val unreadable = when (parsed.scheme) {
+                "file" -> parsed.path.isNullOrBlank() || !File(parsed.path!!).exists()
+                "content" -> runCatching {
+                    resolver.openAssetFileDescriptor(parsed, "r")?.use { } == null
+                }.getOrDefault(true)
+                else -> false
+            }
+            if (unreadable) {
+                libraryDao.clearLocalFile(book.bookHash)
+                libraryDao.deleteCachedFingerprintsByHashes(listOf(book.bookHash))
             }
         }
 

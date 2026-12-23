@@ -137,14 +137,48 @@ object MetadataNormalizer {
         )
     }
 
+    private val WORD_TO_NUMBER = mapOf(
+        "one" to 1, "two" to 2, "three" to 3, "four" to 4, "five" to 5,
+        "six" to 6, "seven" to 7, "eight" to 8, "nine" to 9, "ten" to 10,
+        "eleven" to 11, "twelve" to 12,
+        "i" to 1, "ii" to 2, "iii" to 3, "iv" to 4, "v" to 5,
+        "vi" to 6, "vii" to 7, "viii" to 8, "ix" to 9, "x" to 10
+    )
+
+    private val EXPLICIT_VOLUME_REGEX = Regex(
+        "\\b(?:book|vol\\.?|volume|part|pt\\.?|arc|tome|issue|episode)\\s*#?\\s*(\\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[ivx]{1,4})\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun parseVolumeToken(raw: String): Int? {
+        val cleaned = raw.trim().lowercase()
+        cleaned.toIntOrNull()?.let { return it }
+        return WORD_TO_NUMBER[cleaned]
+    }
+
     /**
      * Produces a canonical `(coreTitle::primaryAuthor)` key to identify alternate EPUB editions
      * of the same book while keeping distinct series volumes (e.g. "Genghis: Bones of the Hills"
-     * vs "Genghis: Empire of Silver") separate.
+     * vs "Genghis: Empire of Silver", or "Series: Book 1" vs "Series: Book 2" / "Series (Vol. 2)")
+     * strictly separate so multi-volume series are never pruned as duplicates.
      */
     fun computeTitleDedupeKey(normalizedTitle: String, normalizedAuthor: String?): String? {
-        var t = normalizedTitle.trim()
-        t = t.replace(
+        val rawTrimmed = normalizedTitle.trim()
+
+        // Extract any explicit Book / Vol / Part / Arc / Tome number >= 2 before stripping subtitles/brackets.
+        // Volume 1 intentionally shares the base key so "The Way of Kings" and
+        // "The Way of Kings: Book One of the Stormlight Archive" still match as the same book,
+        // while Volumes 2+ never collide with Volume 1 or with each other.
+        val explicitVolume = EXPLICIT_VOLUME_REGEX.findAll(rawTrimmed)
+            .mapNotNull { parseVolumeToken(it.groupValues[1]) }
+            .lastOrNull()
+
+        val parentheticalNotes = Regex("\\(([^)]*)\\)|\\[([^\\]]*)]")
+            .findAll(rawTrimmed)
+            .map { (it.groupValues[1] + it.groupValues[2]).trim() }
+            .toList()
+
+        var t = rawTrimmed.replace(
             Regex(
                 ":\\s*(?:a\\s+novel.*|a\\s+litrpg.*|a\\s+mistborn.*|a\\s+cosmere.*|" +
                     "the\\s+restored.*|the\\s+new\\s+complete.*|book\\s+\\w+.*|" +
@@ -163,6 +197,22 @@ object MetadataNormalizer {
         if (core == "1984") core = "nineteeneightyfour"
         if (core.length < 4) return null
 
+        // Also detect eponymous numbered series notes like "Berserk (Berserk 02)" where core == series name
+        val eponymousVolume = parentheticalNotes.firstNotNullOfOrNull { note ->
+            val m = Regex("^(.+?)\\s+#?0*(\\d{1,3})$").matchEntire(note) ?: return@firstNotNullOfOrNull null
+            val noteCore = m.groupValues[1].lowercase().replace(Regex("[^a-z0-9]"), "")
+            val num = m.groupValues[2].toIntOrNull()
+            if (noteCore == core && num != null) num else null
+        }
+
+        val effectiveVolume = explicitVolume ?: eponymousVolume
+        val coreHasTrailingNumber = core.endsWith(effectiveVolume?.toString() ?: "__none__")
+        val volumeSuffix = if (effectiveVolume != null && effectiveVolume >= 2 && !coreHasTrailingNumber) {
+            "#v$effectiveVolume"
+        } else {
+            ""
+        }
+
         val primaryAuthor = normalizedAuthor
             ?.split(Regex("(?i)&|\\band\\b|;|,"))
             ?.firstOrNull()
@@ -171,7 +221,7 @@ object MetadataNormalizer {
             ?.replace(Regex("[^a-z]"), "")
             .orEmpty()
 
-        return "$core::$primaryAuthor"
+        return "$core$volumeSuffix::$primaryAuthor"
     }
 
     fun normalizeAuthor(raw: String): String? {

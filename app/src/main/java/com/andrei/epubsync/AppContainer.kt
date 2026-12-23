@@ -34,8 +34,9 @@ class AppContainer(context: Context) {
         prefs.edit().putString("device_id", it).apply()
     }
 
-    val defaultDeviceLabel: String = when (Build.MODEL) {
-        "KFSNWI" -> "Amazon Fire Max 11"
+    val defaultDeviceLabel: String = when {
+        Build.MODEL == "KFSNWI" -> "Amazon Fire Max 11"
+        Build.MODEL.startsWith(Build.MANUFACTURER, ignoreCase = true) -> Build.MODEL
         else -> "${Build.MANUFACTURER.replaceFirstChar { c -> c.uppercase() }} ${Build.MODEL}"
     }
 

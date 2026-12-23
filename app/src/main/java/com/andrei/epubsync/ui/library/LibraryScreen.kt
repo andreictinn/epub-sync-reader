@@ -126,19 +126,21 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
 
-private fun launchAllFilesAccessSettings(context: Context) {
+internal fun launchAllFilesAccessSettings(context: Context): Boolean {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         val perAppIntent = Intent(
             Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
             Uri.parse("package:${context.packageName}")
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-        runCatching { context.startActivity(perAppIntent) }.onFailure {
-            val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching { context.startActivity(fallback) }
+        if (runCatching { context.startActivity(perAppIntent) }.isSuccess) {
+            return true
         }
+        val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { context.startActivity(fallback) }.isSuccess
     }
+    return true
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -364,10 +366,8 @@ fun LibraryScreen(
                                 Icon(Icons.Default.Refresh, contentDescription = "Scan Device for EPUBs")
                             }
                         }
-                        if (!state.hasAllFilesAccess) {
-                            IconButton(onClick = { folderPicker.launch(null) }) {
-                                Icon(Icons.Default.FolderOpen, contentDescription = "Choose EPUB Folder")
-                            }
+                        IconButton(onClick = { folderPicker.launch(null) }) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = "Choose EPUB Folder")
                         }
                         IconButton(onClick = onOpenInsights) {
                             Icon(Icons.Default.BarChart, contentDescription = "Reading Analytics")
@@ -468,7 +468,16 @@ fun LibraryScreen(
                             )
                         }
                         Spacer(Modifier.width(8.dp))
-                        Button(onClick = { launchAllFilesAccessSettings(context) }) {
+                        Button(
+                            onClick = {
+                                if (!launchAllFilesAccessSettings(context)) {
+                                    coroutineScope.launch {
+                                        snackbarHostState.showSnackbar("All-Files Settings unavailable on this device — select your Books folder")
+                                    }
+                                    folderPicker.launch(null)
+                                }
+                            }
+                        ) {
                             Text("Enable")
                         }
                     }
@@ -710,7 +719,13 @@ fun LibraryScreen(
                             }
                         }
                         if (state.counts.all == 0 && !state.hasAllFilesAccess) {
-                            Button(onClick = { launchAllFilesAccessSettings(context) }) {
+                            Button(
+                                onClick = {
+                                    if (!launchAllFilesAccessSettings(context)) {
+                                        folderPicker.launch(null)
+                                    }
+                                }
+                            ) {
                                 Text("Enable Whole-Device Scan")
                             }
                         }
@@ -831,9 +846,15 @@ fun LibraryScreen(
                 viewModel.saveBookOrganization(book = bookToEdit, update = update)
             },
             onDeleteFromLibrary = {
-                viewModel.deleteBooksFromLibrary(listOf(bookToEdit))
-                coroutineScope.launch {
-                    snackbarHostState.showSnackbar("Deleted “${bookToEdit.title}” (moved to /Books/.trash)")
+                viewModel.deleteBooksFromLibrary(listOf(bookToEdit)) { movedFiles ->
+                    coroutineScope.launch {
+                        val msg = if (movedFiles > 0) {
+                            "Deleted “${bookToEdit.title}” (moved to /Books/.trash)"
+                        } else {
+                            "Removed “${bookToEdit.title}” from library"
+                        }
+                        snackbarHostState.showSnackbar(msg)
+                    }
                 }
             },
             onRemoveLocalFileOnly = {
@@ -945,12 +966,14 @@ fun LibraryScreen(
                     onClick = {
                         val count = selectedBooks.size
                         showBulkDeleteDialog = false
-                        viewModel.deleteBooksFromLibrary(selectedBooks)
+                        viewModel.deleteBooksFromLibrary(selectedBooks) { movedFiles ->
+                            coroutineScope.launch {
+                                val suffix = if (movedFiles > 0) " (moved $movedFiles file(s) to /Books/.trash)" else ""
+                                snackbarHostState.showSnackbar("Removed $count ${if (count == 1) "book" else "books"}$suffix")
+                            }
+                        }
                         isSelectionMode = false
                         selectedBookHashes = emptySet()
-                        coroutineScope.launch {
-                            snackbarHostState.showSnackbar("Deleted $count ${if (count == 1) "book" else "books"} (moved to /Books/.trash)")
-                        }
                     },
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = MaterialTheme.colorScheme.error
@@ -1032,7 +1055,7 @@ private fun BookCard(
     }
 
     Card(
-        onClick = { if (isSelectionMode || hasLocalFile) onOpen() },
+        onClick = onOpen,
         colors = CardDefaults.cardColors(
             containerColor = if (isSelected) {
                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
