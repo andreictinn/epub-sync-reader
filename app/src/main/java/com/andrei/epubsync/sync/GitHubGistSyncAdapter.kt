@@ -33,6 +33,15 @@ class GitHubGistSyncAdapter(
         private const val READ_TIMEOUT_MS = 20_000
     }
 
+    @Volatile
+    private var cachedEtag: String? = null
+
+    @Volatile
+    private var cachedBundle: SyncBundlePayload? = null
+
+    @Volatile
+    private var cachedGistId: String? = null
+
     override suspend fun fetchRemoteBundle(
         gistId: String,
         token: String
@@ -42,6 +51,8 @@ class GitHubGistSyncAdapter(
         if (cleanId.isBlank() || cleanToken.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Gist ID or token is blank"))
         }
+
+        val canUseEtag = cachedGistId == cleanId && !cachedEtag.isNullOrBlank() && cachedBundle != null
 
         var conn: HttpURLConnection? = null
         return@withContext try {
@@ -53,9 +64,16 @@ class GitHubGistSyncAdapter(
                 setRequestProperty("Authorization", "Bearer $cleanToken")
                 setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
                 setRequestProperty("User-Agent", "epub-sync-reader-android")
+                if (canUseEtag) {
+                    setRequestProperty("If-None-Match", cachedEtag)
+                }
             }
 
             val code = conn.responseCode
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED && canUseEtag) {
+                DiagnosticsLogger.log("DEBUG", TAG, "Gist unchanged (HTTP 304); reused cached bundle")
+                return@withContext Result.success(cachedBundle)
+            }
             if (code !in 200..299) {
                 val errText = runCatching {
                     conn.errorStream?.let { BufferedReader(InputStreamReader(it)).use { r -> r.readText() } }
@@ -65,6 +83,7 @@ class GitHubGistSyncAdapter(
                 )
             }
 
+            val responseEtag = conn.getHeaderField("ETag")?.takeIf { it.isNotBlank() }
             val rawResponse = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
             val root = json.parseToJsonElement(rawResponse).jsonObject
             val filesObj = root["files"]?.jsonObject
@@ -79,10 +98,16 @@ class GitHubGistSyncAdapter(
             }
 
             if (content.isNullOrBlank()) {
+                cachedEtag = null
+                cachedBundle = null
+                cachedGistId = null
                 DiagnosticsLogger.log("INFO", TAG, "Remote Gist has no $GIST_FILENAME yet; will initialize on push")
                 Result.success(null)
             } else {
                 val bundle = json.decodeFromString<SyncBundlePayload>(content)
+                cachedGistId = cleanId
+                cachedEtag = responseEtag
+                cachedBundle = bundle
                 DiagnosticsLogger.log(
                     "INFO",
                     TAG,
@@ -162,6 +187,10 @@ class GitHubGistSyncAdapter(
 
             val code = conn.responseCode
             if (code in 200..299) {
+                val responseEtag = conn.getHeaderField("ETag")?.takeIf { it.isNotBlank() }
+                cachedGistId = cleanId
+                cachedEtag = responseEtag
+                cachedBundle = bundle
                 DiagnosticsLogger.log(
                     "INFO",
                     TAG,

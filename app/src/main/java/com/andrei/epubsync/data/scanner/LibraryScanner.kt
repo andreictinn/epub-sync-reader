@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import com.andrei.epubsync.data.db.BookEntity
 import com.andrei.epubsync.data.db.FileFingerprintCacheEntity
 import com.andrei.epubsync.data.db.LibraryDao
@@ -23,11 +24,20 @@ data class ScanSummary(
     val elapsedMs: Long
 )
 
+data class TrashedBookFile(
+    val filePath: String,
+    val fileName: String,
+    val sizeBytes: Long,
+    val lastModifiedMs: Long,
+    val hashPrefix: String?
+)
+
 class LibraryScanner(
     private val context: Context,
     private val libraryDao: LibraryDao,
     private val getTombstoneHashes: () -> Set<String> = { emptySet() },
-    private val addTombstoneHashes: (Collection<String>) -> Unit = {}
+    private val addTombstoneHashes: (Collection<String>) -> Unit = {},
+    private val removeTombstoneHashes: (Collection<String>) -> Unit = {}
 ) {
     private val tag = "LibraryScanner"
 
@@ -118,6 +128,80 @@ class LibraryScanner(
     }
 
     /**
+     * Lists EPUB files currently held in /Books/.trash so Settings can show per-book
+     * Restore / Delete Permanently actions.
+     */
+    suspend fun listTrashedBooks(): List<TrashedBookFile> = withContext(Dispatchers.IO) {
+        if (!hasAllFilesAccess()) return@withContext emptyList()
+        val primaryRoot = Environment.getExternalStorageDirectory() ?: return@withContext emptyList()
+        val trashDir = File(resolveCanonicalBooksDir(primaryRoot), ".trash")
+        if (!trashDir.exists() || !trashDir.isDirectory) return@withContext emptyList()
+
+        val suffixRegex = Regex("_([0-9a-fA-F]{8})$")
+        trashDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".epub", ignoreCase = true) }
+            ?.sortedByDescending { it.lastModified() }
+            ?.map { file ->
+                val hashPrefix = suffixRegex.find(file.nameWithoutExtension)?.groupValues?.getOrNull(1)?.lowercase()
+                TrashedBookFile(
+                    filePath = file.absolutePath,
+                    fileName = file.name,
+                    sizeBytes = file.length(),
+                    lastModifiedMs = file.lastModified(),
+                    hashPrefix = hashPrefix
+                )
+            }
+            .orEmpty()
+    }
+
+    /**
+     * Restores a single EPUB file from /Books/.trash back into /Books, removes its hash from
+     * deleted-book tombstones (locally & queued for remote sync), and returns its full SHA-256 hash.
+     */
+    suspend fun restoreSingleTrashedBook(filePath: String): String? = withContext(Dispatchers.IO) {
+        if (!hasAllFilesAccess()) return@withContext null
+        val trashed = File(filePath)
+        if (!trashed.exists() || !trashed.isFile) return@withContext null
+        val primaryRoot = Environment.getExternalStorageDirectory() ?: return@withContext null
+        val canonicalBooksDir = resolveCanonicalBooksDir(primaryRoot)
+        val suffixRegex = Regex("_[0-9a-fA-F]{8}$")
+        val cleanStem = trashed.nameWithoutExtension.replace(suffixRegex, "").ifBlank {
+            trashed.nameWithoutExtension
+        }
+        var dest = File(canonicalBooksDir, "$cleanStem.epub")
+        if (dest.exists()) {
+            dest = File(canonicalBooksDir, trashed.name)
+        }
+        val hash = runCatching { EpubHasher.sha256File(trashed) }.getOrNull() ?: return@withContext null
+        val moved = if (trashed.renameTo(dest)) {
+            true
+        } else {
+            runCatching {
+                trashed.copyTo(dest, overwrite = false)
+                trashed.delete()
+            }.getOrDefault(false)
+        }
+        if (!moved) return@withContext null
+
+        removeTombstoneHashes(listOf(hash))
+        DiagnosticsLogger.log("INFO", tag, "Restored '${dest.name}' from /Books/.trash and cleared tombstone ${hash.take(8)}")
+        hash
+    }
+
+    /**
+     * Permanently deletes a single EPUB file from /Books/.trash.
+     */
+    suspend fun deleteTrashedBookPermanently(filePath: String): Boolean = withContext(Dispatchers.IO) {
+        val file = File(filePath)
+        if (!file.exists()) return@withContext false
+        val deleted = runCatching { file.delete() }.getOrDefault(false)
+        if (deleted) {
+            DiagnosticsLogger.log("INFO", tag, "Permanently deleted '${file.name}' from /Books/.trash")
+        }
+        deleted
+    }
+
+    /**
      * Fast on-demand self-heal when opening a book whose localUri is null or stale:
      * searches /Books across storage roots (checking matching fileSizeBytes first to avoid hashing
      * unrelated files) for an EPUB matching [book.bookHash], updates Room, and returns its URI.
@@ -172,6 +256,224 @@ class LibraryScanner(
             }
         }
         null
+    }
+
+    /**
+     * Imports an EPUB opened via an external ACTION_VIEW intent, moving it into /Books
+     * (matching whole-device scanner consolidation behavior), indexing it into Room, and
+     * returning the resulting [BookEntity] so the caller can open it directly.
+     */
+    suspend fun importAndMoveEpub(uri: Uri): BookEntity? = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val displayName = resolveDisplayName(uri)
+        val hasAllFiles = hasAllFilesAccess()
+
+        val hash = runCatching {
+            EpubHasher.sha256Uri(resolver, uri)
+        }.onFailure { e ->
+            DiagnosticsLogger.log("ERROR", tag, "Failed hashing incoming EPUB $uri: ${e.message}")
+        }.getOrNull() ?: return@withContext null
+
+        // Explicit user open clears any tombstone so the book isn't re-trashed on the next scan/sync
+        if (hash in getTombstoneHashes()) {
+            removeTombstoneHashes(listOf(hash))
+            DiagnosticsLogger.log("INFO", tag, "Cleared tombstone for explicitly opened EPUB (${hash.take(8)})")
+        }
+
+        val existing = libraryDao.getBookByHash(hash)
+        if (existing != null) {
+            val existingFile = existing.localUri
+                ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                ?.takeIf { it.scheme == "file" }
+                ?.path
+                ?.let { File(it) }
+
+            if (existingFile != null && existingFile.exists() && isInsideAnyBooksFolder(existingFile)) {
+                // If the user opened a stray file:// duplicate outside /Books, move it to .trash
+                if (hasAllFiles && uri.scheme == "file") {
+                    val incomingPath = uri.path
+                    if (!incomingPath.isNullOrBlank()) {
+                        val incomingFile = File(incomingPath)
+                        if (incomingFile.exists() &&
+                            incomingFile.canonicalPath != existingFile.canonicalPath &&
+                            !isInsideAnyBooksFolder(incomingFile)
+                        ) {
+                            val trashDir = File(resolveCanonicalBooksDir(Environment.getExternalStorageDirectory()), ".trash")
+                            moveFileToTrash(incomingFile, trashDir, hash)
+                        }
+                    }
+                }
+                val coverPath = if (EpubCoverCache.hasValidCachedEntry(existing.coverCachePath)) {
+                    existing.coverCachePath
+                } else {
+                    EpubCoverCache.extractAndCacheCover(context, hash, Uri.fromFile(existingFile))
+                }
+                val updated = if (coverPath != existing.coverCachePath) {
+                    existing.copy(coverCachePath = coverPath).also { libraryDao.upsertBook(it) }
+                } else {
+                    existing
+                }
+                return@withContext updated
+            }
+        }
+
+        val targetFile: File = if (hasAllFiles) {
+            val canonicalBooksDir = resolveCanonicalBooksDir(Environment.getExternalStorageDirectory())
+            if (uri.scheme == "file") {
+                val path = uri.path ?: return@withContext null
+                val sourceFile = File(path)
+                if (!sourceFile.exists()) return@withContext null
+                if (isInsideAnyBooksFolder(sourceFile)) {
+                    sourceFile
+                } else {
+                    moveFileSafelyIntoBooks(sourceFile, canonicalBooksDir, hash)
+                }
+            } else {
+                copyAndBestEffortDeleteContentUri(uri, displayName, canonicalBooksDir, hash)
+                    ?: return@withContext null
+            }
+        } else {
+            val fallbackDir = File(context.filesDir, "imported_books").apply { mkdirs() }
+            copyUriToDir(uri, displayName, fallbackDir, hash) ?: return@withContext null
+        }
+
+        val fileUri = Uri.fromFile(targetFile)
+        val uriStr = fileUri.toString()
+        val size = targetFile.length()
+        val lastMod = targetFile.lastModified()
+        val meta = EpubMetadataExtractor.extractFromFile(targetFile)
+        val title = existing?.title?.takeIf { it.isNotBlank() } ?: meta.title
+        val author = existing?.author?.takeIf { it.isNotBlank() } ?: meta.author
+        val coverPath = if (EpubCoverCache.hasValidCachedEntry(existing?.coverCachePath)) {
+            existing?.coverCachePath
+        } else {
+            EpubCoverCache.extractAndCacheCover(context, hash, fileUri)
+        }
+        val now = System.currentTimeMillis()
+        val suggestedJson = BookGenres.encodeGenres(meta.suggestedGenres)
+
+        val entity = if (existing != null) {
+            existing.copy(
+                title = title,
+                author = author,
+                localUri = uriStr,
+                coverCachePath = coverPath,
+                fileSizeBytes = size,
+                suggestedGenresJson = existing.suggestedGenresJson ?: suggestedJson
+            )
+        } else {
+            BookEntity(
+                bookHash = hash,
+                title = title,
+                author = author,
+                localUri = uriStr,
+                coverCachePath = coverPath,
+                fileSizeBytes = size,
+                suggestedGenresJson = suggestedJson,
+                addedAtEpochMs = now,
+                updatedAtEpochMs = 0L,
+                needsSync = true
+            )
+        }
+
+        libraryDao.upsertBook(entity)
+        libraryDao.upsertCachedFingerprint(
+            FileFingerprintCacheEntity(
+                uriString = uriStr,
+                fileSizeBytes = size,
+                lastModifiedEpochMs = lastMod,
+                bookHash = hash
+            )
+        )
+        DiagnosticsLogger.log("INFO", tag, "Imported external EPUB '${entity.title}' to ${targetFile.absolutePath}")
+        entity
+    }
+
+    private fun resolveDisplayName(uri: Uri): String {
+        val raw = when (uri.scheme) {
+            "file" -> uri.path?.let { File(it).name }
+            "content" -> runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+                }
+            }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+            else -> uri.lastPathSegment?.substringAfterLast('/')
+        }
+        val cleaned = (raw ?: "book.epub")
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .trim()
+            .ifBlank { "book.epub" }
+        return if (cleaned.endsWith(".epub", ignoreCase = true)) cleaned else "$cleaned.epub"
+    }
+
+    private fun copyAndBestEffortDeleteContentUri(
+        uri: Uri,
+        displayName: String,
+        targetDir: File,
+        hash: String
+    ): File? {
+        targetDir.mkdirs()
+        val sameNameCandidate = File(targetDir, displayName)
+        if (sameNameCandidate.exists()) {
+            val candidateHash = runCatching { EpubHasher.sha256File(sameNameCandidate) }.getOrNull()
+            if (candidateHash == hash) {
+                return sameNameCandidate
+            }
+        }
+        val dest = copyUriToDir(uri, displayName, targetDir, hash) ?: return null
+        if (dest.exists() && dest.length() > 0L) {
+            runCatching {
+                if (DocumentsContract.isDocumentUri(context, uri)) {
+                    DocumentsContract.deleteDocument(context.contentResolver, uri)
+                }
+            }
+        }
+        return dest
+    }
+
+    private fun copyUriToDir(
+        uri: Uri,
+        displayName: String,
+        targetDir: File,
+        hash: String
+    ): File? {
+        targetDir.mkdirs()
+        var dest = File(targetDir, displayName)
+        if (dest.exists()) {
+            val existingHash = runCatching { EpubHasher.sha256File(dest) }.getOrNull()
+            if (existingHash == hash) return dest
+            val stem = dest.nameWithoutExtension.take(140)
+            dest = File(targetDir, "${stem}_${hash.take(8)}.epub")
+        }
+        val tempFile = File(targetDir, ".${dest.name}.part")
+        return runCatching {
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Unable to open stream for URI: $uri")
+            input.use { src ->
+                tempFile.outputStream().use { out ->
+                    src.copyTo(out, bufferSize = 64 * 1024)
+                }
+            }
+            if (tempFile.length() == 0L) {
+                tempFile.delete()
+                return@runCatching null
+            }
+            if (!tempFile.renameTo(dest)) {
+                tempFile.copyTo(dest, overwrite = true)
+                tempFile.delete()
+            }
+            dest
+        }.onFailure { e ->
+            runCatching { tempFile.delete() }
+            DiagnosticsLogger.log("ERROR", tag, "Failed copying incoming EPUB $uri: ${e.message}")
+        }.getOrNull()
     }
 
     /**

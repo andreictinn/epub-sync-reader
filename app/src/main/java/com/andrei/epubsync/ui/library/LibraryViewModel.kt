@@ -395,9 +395,8 @@ class LibraryViewModel(
     }
 
     fun rescanLibrary() {
-        if (isScanning.value) return
+        if (!isScanning.compareAndSet(expect = false, update = true)) return
         viewModelScope.launch {
-            isScanning.value = true
             try {
                 val summary = if (LibraryScanner.hasAllFilesAccess()) {
                     hasAllFilesAccess.value = true

@@ -1,6 +1,9 @@
 package com.andrei.epubsync.reader
 
+import android.content.Context
+import org.json.JSONObject
 import org.readium.r2.shared.publication.Locator
+import java.io.File
 import kotlin.math.roundToInt
 
 /**
@@ -100,6 +103,53 @@ data class BookPageIndex(
                     }
                 }
             )
+
+        fun loadCached(context: Context, bookHash: String, fileSizeBytes: Long?): BookPageIndex? {
+            if (fileSizeBytes == null || fileSizeBytes <= 0L) return null
+            val cacheFile = cacheFileFor(context, bookHash)
+            if (!cacheFile.exists()) return null
+            return runCatching {
+                val root = JSONObject(cacheFile.readText())
+                if (root.optLong("fileSize", -1L) != fileSizeBytes) return null
+                val total = root.optInt("totalPages", 0)
+                if (total <= 0) return null
+                val rangesObj = root.optJSONObject("ranges") ?: return null
+                val map = LinkedHashMap<String, IntRange>(rangesObj.length())
+                val keys = rangesObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val arr = rangesObj.optJSONArray(key) ?: continue
+                    if (arr.length() == 2) {
+                        val start = arr.optInt(0, 0)
+                        val end = arr.optInt(1, 0)
+                        if (start in 1..end) {
+                            map[key] = start..end
+                        }
+                    }
+                }
+                BookPageIndex(totalPages = total, resourcePageRanges = map)
+            }.getOrNull()
+        }
+
+        fun saveCached(context: Context, bookHash: String, fileSizeBytes: Long?, index: BookPageIndex) {
+            if (fileSizeBytes == null || fileSizeBytes <= 0L || index.totalPages <= 0) return
+            runCatching {
+                val cacheFile = cacheFileFor(context, bookHash)
+                cacheFile.parentFile?.mkdirs()
+                val rangesObj = JSONObject()
+                for ((href, range) in index.resourcePageRanges) {
+                    rangesObj.put(href, org.json.JSONArray().put(range.first).put(range.last))
+                }
+                val root = JSONObject()
+                    .put("fileSize", fileSizeBytes)
+                    .put("totalPages", index.totalPages)
+                    .put("ranges", rangesObj)
+                cacheFile.writeText(root.toString())
+            }
+        }
+
+        private fun cacheFileFor(context: Context, bookHash: String): File =
+            File(File(context.applicationContext.filesDir, "page_index_cache"), "$bookHash.json")
 
         /**
          * Pure-Kotlin builder from grouped resource position references (unit-testable without Android Uri).

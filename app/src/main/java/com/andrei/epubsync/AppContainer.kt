@@ -16,11 +16,15 @@ import com.andrei.epubsync.sync.SyncEngine
 import com.andrei.epubsync.sync.SyncPrefsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import org.readium.r2.shared.util.asset.AssetRetriever
+import org.readium.r2.shared.util.http.DefaultHttpClient
 import java.util.UUID
 
 class AppContainer(context: Context) {
@@ -29,6 +33,10 @@ class AppContainer(context: Context) {
     private val prefs = appContext.getSharedPreferences("epub_sync_prefs", Context.MODE_PRIVATE)
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // Shared Readium HTTP/asset instances reused across book opens to reduce allocations
+    val sharedHttpClient = DefaultHttpClient()
+    val sharedAssetRetriever = AssetRetriever(appContext.contentResolver, sharedHttpClient)
 
     val deviceId: String = prefs.getString("device_id", null) ?: UUID.randomUUID().toString().also {
         prefs.edit().putString("device_id", it).apply()
@@ -82,7 +90,8 @@ class AppContainer(context: Context) {
         context = appContext,
         libraryDao = database.libraryDao(),
         getTombstoneHashes = { syncPrefsStore.getTombstoneBookHashes() },
-        addTombstoneHashes = { syncPrefsStore.addTombstoneBookHashes(it) }
+        addTombstoneHashes = { syncPrefsStore.addTombstoneBookHashes(it) },
+        removeTombstoneHashes = { syncPrefsStore.removeTombstoneBookHashes(it) }
     )
 
     val positionRepository = ReaderPositionRepository(
@@ -105,15 +114,34 @@ class AppContainer(context: Context) {
         localDeviceLabel = deviceLabel
     )
 
-    fun triggerBackgroundSync(minIntervalMs: Long = 0L, forcePush: Boolean = false) {
+    private var pendingSyncJob: Job? = null
+    private val syncLock = Any()
+
+    fun triggerBackgroundSync(
+        minIntervalMs: Long = 0L,
+        forcePush: Boolean = false,
+        debounceMs: Long = 0L
+    ) {
         val cfg = syncPrefsStore.state.value
         if (!cfg.isConfigured) return
         if (minIntervalMs > 0L) {
             val lastMs = cfg.lastSyncEpochMs ?: 0L
             if (System.currentTimeMillis() - lastMs < minIntervalMs) return
         }
-        appScope.launch {
-            syncEngine.syncNow(forcePushEvenIfClean = forcePush)
+        synchronized(syncLock) {
+            if (debounceMs > 0L) {
+                pendingSyncJob?.cancel()
+                pendingSyncJob = appScope.launch {
+                    delay(debounceMs)
+                    syncEngine.syncNow(forcePushEvenIfClean = forcePush)
+                }
+            } else {
+                if (syncEngine.isSyncing.value && !forcePush) return
+                pendingSyncJob?.cancel()
+                pendingSyncJob = appScope.launch {
+                    syncEngine.syncNow(forcePushEvenIfClean = forcePush)
+                }
+            }
         }
     }
 }
@@ -125,6 +153,7 @@ class EpubSyncApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         DiagnosticsLogger.init(this)
+        DiagnosticsLogger.installCrashHandler()
         DiagnosticsLogger.log("INFO", "App", "Started Vellum")
         container = AppContainer(this)
     }

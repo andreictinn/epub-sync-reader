@@ -76,13 +76,15 @@ class SyncEngine(
 
             val now = System.currentTimeMillis()
 
-            // 0. Union deleted-book tombstones (unless user explicitly requested a tombstone reset)
+            // 0. Union deleted-book tombstones (unless user explicitly requested a tombstone reset or per-book restore)
             val pendingTombstoneReset = prefsStore.isPendingRemoteTombstoneReset()
+            val pendingTombstoneRemovals = prefsStore.getPendingRemoteTombstoneRemovals()
             val localTombstones = prefsStore.getTombstoneBookHashes()
+            val rawRemoteTombstones = remoteBundle?.deletedBookHashes.orEmpty().toSet()
             val remoteTombstones = if (pendingTombstoneReset) {
                 emptySet()
             } else {
-                remoteBundle?.deletedBookHashes.orEmpty().toSet()
+                rawRemoteTombstones - pendingTombstoneRemovals
             }
             val allTombstones = LinkedHashSet<String>().apply {
                 addAll(localTombstones)
@@ -304,9 +306,11 @@ class SyncEngine(
             val remoteSessCount = remoteBundle?.sessions?.size ?: 0
             val remoteAnnCount = remoteBundle?.annotations?.size ?: 0
             val remoteSchemaOlder = (remoteBundle?.schemaVersion ?: 0) < SyncBundlePayload.CURRENT_SCHEMA_VERSION
+            val remoteHadRemovedTombstone = pendingTombstoneRemovals.any { it in rawRemoteTombstones }
             val remoteHadTombstonedActive = remoteBundle?.books.orEmpty().any { it.bookHash in allTombstones } ||
                 (allTombstones.size > remoteTombstones.size) ||
-                (pendingTombstoneReset && remoteBundle?.deletedBookHashes?.isNotEmpty() == true)
+                remoteHadRemovedTombstone ||
+                (pendingTombstoneReset && rawRemoteTombstones.isNotEmpty())
 
             val shouldPush = forcePushEvenIfClean ||
                 remoteBundle == null ||
@@ -421,6 +425,9 @@ class SyncEngine(
                 if (pendingTombstoneReset) {
                     prefsStore.clearRemoteTombstoneResetPending()
                 }
+                if (pendingTombstoneRemovals.isNotEmpty()) {
+                    prefsStore.clearPendingRemoteTombstoneRemovals()
+                }
                 // Only clear needsSync for records that were not modified again while the push was in flight
                 val booksToMarkSynced = libraryDao.getPendingSyncBooks()
                     .filter { b ->
@@ -453,6 +460,9 @@ class SyncEngine(
 
             if (pendingTombstoneReset && !shouldPush) {
                 prefsStore.clearRemoteTombstoneResetPending()
+            }
+            if (pendingTombstoneRemovals.isNotEmpty() && !shouldPush) {
+                prefsStore.clearPendingRemoteTombstoneRemovals()
             }
             val summary = buildString {
                 append("Synced")

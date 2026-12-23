@@ -79,6 +79,25 @@ object DiagnosticsLogger {
     fun exportText(): String =
         buffer.joinToString("\n") { formatLine(it) }
 
+    fun installCrashHandler() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                val trace = android.util.Log.getStackTraceString(throwable).take(3000)
+                val entry = LogEntry(
+                    id = nextId.getAndIncrement(),
+                    timestampIso = Instant.now().toString(),
+                    level = "FATAL",
+                    tag = "Uncaught/${thread.name}",
+                    message = "${throwable.javaClass.name}: ${throwable.message}\n$trace"
+                )
+                mirrorToLogcat(entry)
+                logFile?.appendText(formatLine(entry) + "\n")
+            }
+            previous?.uncaughtException(thread, throwable)
+        }
+    }
+
     private fun formatLine(entry: LogEntry): String =
         "${entry.timestampIso} [${entry.level}] ${entry.tag}: ${entry.message}"
 

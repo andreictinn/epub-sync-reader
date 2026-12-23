@@ -3,7 +3,9 @@ package com.andrei.epubsync
 import android.app.Application
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -36,16 +38,20 @@ import com.andrei.epubsync.ui.insights.InsightsScreen
 import com.andrei.epubsync.ui.library.LibraryScreen
 import com.andrei.epubsync.ui.library.LibraryViewModel
 import com.andrei.epubsync.ui.reader.ReaderScreen
+import com.andrei.epubsync.ui.settings.SettingsScreen
 import com.andrei.epubsync.ui.theme.EpubSyncTheme
 
 private sealed interface AppRoute {
     data object Library : AppRoute
     data class Reader(val book: BookEntity) : AppRoute
     data object Insights : AppRoute
+    data object Settings : AppRoute
     data object Diagnostics : AppRoute
 }
 
 class MainActivity : FragmentActivity() {
+
+    private var pendingOpenEpubUri by mutableStateOf<Uri?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,11 +59,16 @@ class MainActivity : FragmentActivity() {
 
         val container = (application as EpubSyncApplication).container
         maybeApplyDebugProvisioningIntent(intent, container)
+        pendingOpenEpubUri = extractEpubViewUri(intent)
 
         setContent {
             EpubSyncTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    EpubSyncApp(container = container)
+                    EpubSyncApp(
+                        container = container,
+                        pendingOpenEpubUri = pendingOpenEpubUri,
+                        onConsumePendingOpenEpubUri = { pendingOpenEpubUri = null }
+                    )
                 }
             }
         }
@@ -65,8 +76,17 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         val container = (application as EpubSyncApplication).container
         maybeApplyDebugProvisioningIntent(intent, container)
+        extractEpubViewUri(intent)?.let { uri ->
+            pendingOpenEpubUri = uri
+        }
+    }
+
+    private fun extractEpubViewUri(intent: Intent?): Uri? {
+        if (intent == null || intent.action != Intent.ACTION_VIEW) return null
+        return intent.data
     }
 
     private fun maybeApplyDebugProvisioningIntent(intent: Intent?, container: AppContainer) {
@@ -93,12 +113,28 @@ class MainActivity : FragmentActivity() {
 }
 
 @Composable
-private fun EpubSyncApp(container: AppContainer) {
+private fun EpubSyncApp(
+    container: AppContainer,
+    pendingOpenEpubUri: Uri?,
+    onConsumePendingOpenEpubUri: () -> Unit
+) {
     val context = LocalContext.current
     val application = context.applicationContext as Application
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var currentRoute by remember { mutableStateOf<AppRoute>(AppRoute.Library) }
+
+    LaunchedEffect(pendingOpenEpubUri) {
+        val uri = pendingOpenEpubUri ?: return@LaunchedEffect
+        onConsumePendingOpenEpubUri()
+        val imported = container.libraryScanner.importAndMoveEpub(uri)
+        if (imported != null) {
+            currentRoute = AppRoute.Reader(imported)
+            container.triggerBackgroundSync()
+        } else {
+            Toast.makeText(context, "Could not open EPUB file", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     // Auto-pull latest cross-device bookmarks whenever returning to the app
     DisposableEffect(lifecycleOwner) {
@@ -164,6 +200,7 @@ private fun EpubSyncApp(container: AppContainer) {
     }
 
     val libraryVm: LibraryViewModel = viewModel(factory = libraryFactory)
+    val libraryUiState by libraryVm.uiState.collectAsStateWithLifecycle()
 
     when (val route = currentRoute) {
         is AppRoute.Library -> {
@@ -173,7 +210,7 @@ private fun EpubSyncApp(container: AppContainer) {
                     container.gamificationPrefsStore.markSnapshotSeen(gamificationSnapshot)
                     currentRoute = AppRoute.Insights
                 },
-                onOpenDiagnostics = { currentRoute = AppRoute.Diagnostics },
+                onOpenSettings = { currentRoute = AppRoute.Settings },
                 isSyncConfigured = syncConfig.isConfigured,
                 isSyncing = isSyncing,
                 syncSummary = syncConfig.lastSyncSummary,
@@ -181,7 +218,7 @@ private fun EpubSyncApp(container: AppContainer) {
                     if (syncConfig.isConfigured) {
                         container.triggerBackgroundSync(forcePush = false)
                     } else {
-                        currentRoute = AppRoute.Diagnostics
+                        currentRoute = AppRoute.Settings
                     }
                 },
                 celebrationBanner = celebrationBanner,
@@ -223,6 +260,8 @@ private fun EpubSyncApp(container: AppContainer) {
                 paceTracker = container.paceTracker,
                 appScope = container.appScope,
                 scanner = container.libraryScanner,
+                sharedHttpClient = container.sharedHttpClient,
+                sharedAssetRetriever = container.sharedAssetRetriever,
                 onRescanLibrary = { libraryVm.rescanLibrary() },
                 readerLevel = gamificationSnapshot.profile.level,
                 gamificationEnabled = gamificationPrefs.gamificationEnabled,
@@ -239,7 +278,9 @@ private fun EpubSyncApp(container: AppContainer) {
                 onMindfulAnchorCompleted = {
                     container.pacePlannerPrefsStore.recordMindfulSessionCompleted()
                 },
-                onRequestBackgroundSync = { container.triggerBackgroundSync() },
+                onRequestBackgroundSync = {
+                    container.triggerBackgroundSync(debounceMs = 4_000L)
+                },
                 onBack = { currentRoute = AppRoute.Library }
             )
         }
@@ -332,8 +373,41 @@ private fun EpubSyncApp(container: AppContainer) {
             )
         }
 
-        is AppRoute.Diagnostics -> {
+        is AppRoute.Settings -> {
             BackHandler { currentRoute = AppRoute.Library }
+            SettingsScreen(
+                deviceLabel = deviceLabel,
+                defaultDeviceLabel = container.defaultDeviceLabel,
+                deviceId = container.deviceId,
+                bookCount = allBooks.size,
+                sessionCount = allSessions.size,
+                isScanning = libraryUiState.isScanning,
+                folderUriString = libraryUiState.folderUriString,
+                syncPrefsStore = container.syncPrefsStore,
+                syncEngine = container.syncEngine,
+                libraryScanner = container.libraryScanner,
+                gamificationPrefs = gamificationPrefs,
+                pacePlannerPrefs = pacePlannerPrefs,
+                onUpdateDeviceLabel = { newName -> container.updateDeviceLabel(newName) },
+                onRescanLibrary = { libraryVm.rescanLibrary() },
+                onFolderSelected = { uri -> libraryVm.onFolderSelected(uri) },
+                onRestoreTrashedAndRescan = { cb -> libraryVm.restoreTrashedAndRescan(cb) },
+                onToggleGamification = { enabled ->
+                    container.gamificationPrefsStore.setGamificationEnabled(enabled)
+                },
+                onSetPaceDisplayStyle = { style ->
+                    container.pacePlannerPrefsStore.setDisplayStyle(style)
+                },
+                onSetUseDevicePace = { enabled ->
+                    container.pacePlannerPrefsStore.setUseDeviceSpecificPace(enabled)
+                },
+                onOpenDiagnostics = { currentRoute = AppRoute.Diagnostics },
+                onBack = { currentRoute = AppRoute.Library }
+            )
+        }
+
+        is AppRoute.Diagnostics -> {
+            BackHandler { currentRoute = AppRoute.Settings }
             DiagnosticsScreen(
                 deviceLabel = deviceLabel,
                 defaultDeviceLabel = container.defaultDeviceLabel,
@@ -344,7 +418,7 @@ private fun EpubSyncApp(container: AppContainer) {
                 syncEngine = container.syncEngine,
                 onUpdateDeviceLabel = { newName -> container.updateDeviceLabel(newName) },
                 onRestoreTrashedAndRescan = { cb -> libraryVm.restoreTrashedAndRescan(cb) },
-                onBack = { currentRoute = AppRoute.Library }
+                onBack = { currentRoute = AppRoute.Settings }
             )
         }
     }

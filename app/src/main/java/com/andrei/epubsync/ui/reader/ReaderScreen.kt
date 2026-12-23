@@ -239,6 +239,8 @@ fun ReaderScreen(
     paceTracker: ReadingPaceTracker,
     appScope: CoroutineScope,
     scanner: LibraryScanner? = null,
+    sharedHttpClient: DefaultHttpClient? = null,
+    sharedAssetRetriever: AssetRetriever? = null,
     onRescanLibrary: () -> Unit = {},
     readerLevel: Int = 1,
     gamificationEnabled: Boolean = true,
@@ -284,6 +286,7 @@ fun ReaderScreen(
     var isScrubbingSlider by remember(book.bookHash) { mutableStateOf(false) }
     var readerError by remember(book.bookHash) { mutableStateOf<ReaderLoadError?>(null) }
     var navigatorRef by remember(book.bookHash) { mutableStateOf<EpubNavigatorFragment?>(null) }
+    var openStartEpochMs by remember(book.bookHash) { mutableStateOf(0L) }
     var hasRenderedFirstLocation by remember(book.bookHash) { mutableStateOf(false) }
     var showSlowRenderHint by remember(book.bookHash) { mutableStateOf(false) }
     var pendingFragmentAttach by remember(book.bookHash) { mutableStateOf(false) }
@@ -518,6 +521,14 @@ fun ReaderScreen(
 
                 fragment.lifecycleScope.launch {
                     fragment.currentLocator.collect { loc ->
+                        if (!hasRenderedFirstLocation && openStartEpochMs > 0L) {
+                            val firstLocMs = System.currentTimeMillis() - openStartEpochMs
+                            DiagnosticsLogger.log(
+                                "INFO",
+                                "ReaderScreen",
+                                "First locator emitted for '${book.title}' in ${firstLocMs}ms (${loc.href})"
+                            )
+                        }
                         hasRenderedFirstLocation = true
                         showSlowRenderHint = false
                         currentLocator = loc
@@ -565,11 +576,57 @@ fun ReaderScreen(
         }
     }
 
+    // Index full-book page positions asynchronously (with disk cache) so the chapter renders immediately
+    LaunchedEffect(publication, book.bookHash, book.fileSizeBytes) {
+        val activePub = publication ?: return@LaunchedEffect
+        val posStart = System.currentTimeMillis()
+        val cached = withContext(Dispatchers.IO) {
+            BookPageIndex.loadCached(context, book.bookHash, book.fileSizeBytes)
+        }
+        val builtPageIndex = if (cached != null) {
+            DiagnosticsLogger.log(
+                "INFO",
+                "ReaderScreen",
+                "Loaded cached page index (${cached.totalPages} pages) for '${book.title}' in ${System.currentTimeMillis() - posStart}ms"
+            )
+            cached
+        } else {
+            val computed = withContext(Dispatchers.IO) {
+                val idx = runCatching {
+                    BookPageIndex.fromPositionsByReadingOrder(activePub.positionsByReadingOrder())
+                }.getOrDefault(BookPageIndex.EMPTY)
+                BookPageIndex.saveCached(context, book.bookHash, book.fileSizeBytes, idx)
+                idx
+            }
+            val posElapsed = System.currentTimeMillis() - posStart
+            DiagnosticsLogger.log(
+                "INFO",
+                "ReaderScreen",
+                "Indexed ${computed.totalPages} pages for '${book.title}' in ${posElapsed}ms (async)"
+            )
+            computed
+        }
+        pageIndex = builtPageIndex
+
+        if (bookTotalWords == null && builtPageIndex.totalPages > 0) {
+            val resolvedWords = (builtPageIndex.totalPages * 180).coerceAtLeast(500)
+            bookTotalWords = resolvedWords
+            withContext(Dispatchers.IO) {
+                libraryDao.updateEstimatedTotalWords(
+                    bookHash = book.bookHash,
+                    estimatedTotalWords = resolvedWords
+                )
+            }
+        }
+    }
+
     LaunchedEffect(book.bookHash, book.localUri, openAttempt) {
+        openStartEpochMs = System.currentTimeMillis()
         readerError = null
         hasRenderedFirstLocation = false
         showSlowRenderHint = false
         navigatorRef = null
+        pageIndex = BookPageIndex.EMPTY
         publication?.let { prev ->
             publication = null
             runCatching { prev.close() }
@@ -705,9 +762,10 @@ fun ReaderScreen(
                 return@LaunchedEffect
             }
 
+            val openStartMs = System.currentTimeMillis()
             val openOutcome = withContext(Dispatchers.IO) {
-                val httpClient = DefaultHttpClient()
-                val assetRetriever = AssetRetriever(context.contentResolver, httpClient)
+                val httpClient = sharedHttpClient ?: DefaultHttpClient()
+                val assetRetriever = sharedAssetRetriever ?: AssetRetriever(context.contentResolver, httpClient)
                 val asset = assetRetriever.retrieve(url).getOrElse { err ->
                     return@withContext Pair<Publication?, ReaderLoadError?>(
                         null,
@@ -807,13 +865,11 @@ fun ReaderScreen(
 
             val pub = openOutcome.first!!
             uncommittedPub = pub
+            val openElapsedMs = System.currentTimeMillis() - openStartMs
 
-            loadingStage = "Indexing pages & restoring position…"
-            val (builtPageIndex, validatedLocator, loadedSessions) = withContext(Dispatchers.IO) {
-                val idx = runCatching {
-                    BookPageIndex.fromPositionsByReadingOrder(pub.positionsByReadingOrder())
-                }.getOrDefault(BookPageIndex.EMPTY)
-
+            loadingStage = "Restoring reading position…"
+            val restoreStartMs = System.currentTimeMillis()
+            val (validatedLocator, loadedSessions) = withContext(Dispatchers.IO) {
                 val rawSaved = if (ignoreSavedLocatorOnOpen) {
                     null
                 } else {
@@ -847,26 +903,9 @@ fun ReaderScreen(
                 }
 
                 val sessions = libraryDao.getSessionsForBook(book.bookHash)
-                Triple(idx, resolvedSaved, sessions)
+                Pair(resolvedSaved, sessions)
             }
-
-            pageIndex = builtPageIndex
-
-            val resolvedWords = bookTotalWords ?: if (builtPageIndex.totalPages > 0) {
-                (builtPageIndex.totalPages * 180).coerceAtLeast(500)
-            } else {
-                null
-            }
-
-            if (resolvedWords != null && book.estimatedTotalWords == null) {
-                bookTotalWords = resolvedWords
-                withContext(Dispatchers.IO) {
-                    libraryDao.updateEstimatedTotalWords(
-                        bookHash = book.bookHash,
-                        estimatedTotalWords = resolvedWords
-                    )
-                }
-            }
+            val restoreElapsedMs = System.currentTimeMillis() - restoreStartMs
 
             val startProg = validatedLocator?.locations?.totalProgression
                 ?: validatedLocator?.locations?.progression
@@ -883,9 +922,13 @@ fun ReaderScreen(
                 bookHash = book.bookHash,
                 currentProgression = startProg,
                 fontLabel = prefsState.fontChoice.label,
-                bookEstimatedTotalWords = resolvedWords
+                bookEstimatedTotalWords = bookTotalWords
             )
-            DiagnosticsLogger.log("INFO", "ReaderScreen", "Opened '${book.title}' (${book.bookHash.take(8)}) words=${resolvedWords ?: -1}")
+            DiagnosticsLogger.log(
+                "INFO",
+                "ReaderScreen",
+                "Opened '${book.title}' (${book.bookHash.take(8)}) openMs=${openElapsedMs} restoreMs=${restoreElapsedMs} words=${bookTotalWords ?: -1}"
+            )
         } catch (ce: CancellationException) {
             uncommittedPub?.let { runCatching { it.close() } }
             throw ce
@@ -1427,6 +1470,19 @@ fun ReaderScreen(
                                         }
                                     ) {
                                         Text("Open from Chapter 1")
+                                    }
+                                }
+                                if (prefsState.layoutMode == ReadingLayoutMode.SCROLL) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            applyPrefs(prefsState.copy(layoutMode = ReadingLayoutMode.PAGINATED))
+                                            openAttempt++
+                                        },
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            contentColor = prefsState.theme.chromeFgColor
+                                        )
+                                    ) {
+                                        Text("Switch to Paged")
                                     }
                                 }
                                 OutlinedButton(

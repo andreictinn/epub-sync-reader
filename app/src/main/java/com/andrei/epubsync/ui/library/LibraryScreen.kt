@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -148,7 +149,7 @@ internal fun launchAllFilesAccessSettings(context: Context): Boolean {
 fun LibraryScreen(
     onOpenBook: (BookEntity) -> Unit,
     onOpenInsights: () -> Unit,
-    onOpenDiagnostics: () -> Unit,
+    onOpenSettings: () -> Unit,
     isSyncConfigured: Boolean,
     isSyncing: Boolean,
     syncSummary: String,
@@ -358,22 +359,11 @@ fun LibraryScreen(
                                 }
                             )
                         }
-                        if (state.hasAllFilesAccess || state.folderUriString != null) {
-                            IconButton(
-                                onClick = { viewModel.rescanLibrary() },
-                                enabled = !state.isScanning
-                            ) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Scan Device for EPUBs")
-                            }
-                        }
-                        IconButton(onClick = { folderPicker.launch(null) }) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = "Choose EPUB Folder")
-                        }
                         IconButton(onClick = onOpenInsights) {
                             Icon(Icons.Default.BarChart, contentDescription = "Reading Analytics")
                         }
-                        IconButton(onClick = onOpenDiagnostics) {
-                            Icon(Icons.Outlined.Build, contentDescription = "Sync & Diagnostics")
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(Icons.Outlined.Settings, contentDescription = "Settings")
                         }
                     }
                 )

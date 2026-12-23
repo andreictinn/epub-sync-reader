@@ -21,6 +21,9 @@ interface SyncStateStore {
     fun recordSyncOutcome(summary: String, syncedAtEpochMs: Long? = null)
     fun getTombstoneBookHashes(): Set<String>
     fun addTombstoneBookHashes(hashes: Collection<String>)
+    fun removeTombstoneBookHashes(hashes: Collection<String>) {}
+    fun getPendingRemoteTombstoneRemovals(): Set<String> = emptySet()
+    fun clearPendingRemoteTombstoneRemovals() {}
     fun clearTombstoneBookHashes()
     fun isPendingRemoteTombstoneReset(): Boolean = false
     fun clearRemoteTombstoneResetPending() {}
@@ -141,12 +144,35 @@ class SyncPrefsStore(
     override fun addTombstoneBookHashes(hashes: Collection<String>) {
         if (hashes.isEmpty()) return
         val updated = getTombstoneBookHashes().toMutableSet().apply { addAll(hashes) }
-        prefs.edit().putStringSet("deleted_book_hashes", updated).apply()
+        val pendingRemovals = getPendingRemoteTombstoneRemovals().toMutableSet().apply { removeAll(hashes.toSet()) }
+        prefs.edit()
+            .putStringSet("deleted_book_hashes", updated)
+            .putStringSet("pending_tombstone_removals", pendingRemovals)
+            .apply()
+    }
+
+    override fun removeTombstoneBookHashes(hashes: Collection<String>) {
+        if (hashes.isEmpty()) return
+        val toRemove = hashes.toSet()
+        val updated = getTombstoneBookHashes().toMutableSet().apply { removeAll(toRemove) }
+        val pendingRemovals = getPendingRemoteTombstoneRemovals().toMutableSet().apply { addAll(toRemove) }
+        prefs.edit()
+            .putStringSet("deleted_book_hashes", updated)
+            .putStringSet("pending_tombstone_removals", pendingRemovals)
+            .apply()
+    }
+
+    override fun getPendingRemoteTombstoneRemovals(): Set<String> =
+        prefs.getStringSet("pending_tombstone_removals", emptySet())?.toSet().orEmpty()
+
+    override fun clearPendingRemoteTombstoneRemovals() {
+        prefs.edit().remove("pending_tombstone_removals").apply()
     }
 
     override fun clearTombstoneBookHashes() {
         prefs.edit()
             .remove("deleted_book_hashes")
+            .remove("pending_tombstone_removals")
             .putBoolean("pending_tombstone_reset", true)
             .apply()
     }
